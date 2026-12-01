@@ -14,6 +14,7 @@ dependencyResolutionManagement {
 }
 rootProject.name = "LawViewer"
 include(":app")
-// Module OCR tách riêng, chỉ tải khi cần (xem OcrEngine.kt + README.md).
-// APK mặc định (base) KHÔNG chứa ML Kit; module này là dynamic feature on-demand.
-include(":feature_ocr")
+// TẠM TẮT để chẩn đoán crash lúc mở: module OCR tách riêng, chỉ tải khi cần
+// (xem OcrEngine.kt + README.md). APK mặc định (base) KHÔNG chứa ML Kit;
+// module này là dynamic feature on-demand.
+// include(":feature_ocr")

@@ -16,9 +16,12 @@ android {
         versionName = "1.0.0"
     }
 
-    // Module OCR là dynamic feature on-demand, KHÔNG gộp vào APK base.
-    // Xem feature_ocr/ + OcrEngine.kt. Bỏ dòng này đi nếu không dùng Play App Bundle.
-    dynamicFeatures += ":feature_ocr"
+    // TẠM TẮT để chẩn đoán crash lúc mở (xem settings.gradle.kts):
+    // module OCR là dynamic feature on-demand — đây là điểm khác biệt duy nhất
+    // về "cốt" so với Tủ văn bản (không có dynamic feature). Nếu tắt nó mà app
+    // mở được thì đúng nó là nguyên nhân, sẽ tính lại cách đóng gói OCR
+    // (vd: gộp thẳng vào APK hoặc fusing=true) thay vì dynamic feature.
+    // dynamicFeatures += ":feature_ocr"
 
     signingConfigs {
         create("release") {
