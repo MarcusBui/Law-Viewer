@@ -1,4 +1,4 @@
-# Giữ tên class OCR để app load bằng reflection khi module feature-ocr đã cài.
+# Giữ tên class OCR để app load bằng reflection khi module feature_ocr đã cài.
 -keep class vn.lawviewer.ocr.MlKitOcrEngine { *; }
 -keep class vn.lawviewer.OcrEngine { *; }
 # PdfBox-Android

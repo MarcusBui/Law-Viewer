@@ -17,8 +17,8 @@ android {
     }
 
     // Module OCR là dynamic feature on-demand, KHÔNG gộp vào APK base.
-    // Xem feature-ocr/ + OcrEngine.kt. Bỏ dòng này đi nếu không dùng Play App Bundle.
-    dynamicFeatures += ":feature-ocr"
+    // Xem feature_ocr/ + OcrEngine.kt. Bỏ dòng này đi nếu không dùng Play App Bundle.
+    dynamicFeatures += ":feature_ocr"
 
     signingConfigs {
         create("release") {
@@ -86,10 +86,10 @@ dependencies {
     // KHÔNG dùng PdfRenderer để trích text — PdfRenderer chỉ render bitmap, không
     // trích được text layer. Xem PdfText.kt.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-    // Tải dynamic feature :feature-ocr qua Play (SplitInstall). Thư viện nhỏ, chỉ
+    // Tải dynamic feature :feature_ocr qua Play (SplitInstall). Thư viện nhỏ, chỉ
     // để gọi API tải module — KHÔNG chứa model OCR, không nặng như ML Kit.
     implementation("com.google.android.play:core:1.10.3")
-    // KHÔNG có ML Kit ở module app — OCR nằm ở :feature-ocr, chỉ tải khi cần.
+    // KHÔNG có ML Kit ở module app — OCR nằm ở :feature_ocr, chỉ tải khi cần.
     // KHÔNG có Apache POI, KHÔNG có thư viện license/khóa kích hoạt.
     testImplementation("junit:junit:4.13.2")
     testImplementation("androidx.room:room-testing:2.6.1")

@@ -23,10 +23,10 @@ Xem luật PDF / DOCX với cây đề mục Phần / Chương / Mục / Điều
 | Chế độ | Có gì | Khi nào dùng |
 |---|---|---|
 | Mặc định (APK base, module `:app`) | Trích text PDF/DOCX có chữ, parser đề mục, viewer 2 cột, tìm không dấu. KHÔNG có ML Kit. | Luật PDF/DOCX có chữ sẵn — đa số luật tải từ Cổng thông tin điện tử. |
-| Có OCR (module `:feature-ocr`, dynamic feature on-demand) | Thêm ML Kit text-recognition 16.0.0 + `MlKitOcrEngine` (render trang → bitmap 2000px → xám/tăng tương phản → ML Kit Latin, chạy offline). | Chỉ khi mở file scan (PDF ảnh, trích text được < 20 ký tự chữ). |
+| Có OCR (module `:feature_ocr`, dynamic feature on-demand) | Thêm ML Kit text-recognition 16.0.0 + `MlKitOcrEngine` (render trang → bitmap 2000px → xám/tăng tương phản → ML Kit Latin, chạy offline). | Chỉ khi mở file scan (PDF ảnh, trích text được < 20 ký tự chữ). |
 
 Cách bật OCR: mở file scan → app báo rõ "File này là bản scan" → bấm "Bật OCR" →
-app tải module `:feature-ocr` qua Play App Bundle (SplitInstall, xem
+app tải module `:feature_ocr` qua Play App Bundle (SplitInstall, xem
 `OcrEngine.kt` / `OcrInstaller`) rồi OCR từng trang. Chưa cài module thì mọi lần
 gọi OCR đều báo `OcrNotAvailableException` rõ ràng, không lặng lẽ trả text rỗng.
 
@@ -90,7 +90,7 @@ android/
       Theme.kt
     src/test/java/vn/lawviewer/
       OutlineParserTest.kt      # Test vàng BLHS: 1 Phần, 1 Chương, 3 Điều
-  feature-ocr/                  # Dynamic feature on-demand (chỉ tải khi cần OCR)
+  feature_ocr/                  # Dynamic feature on-demand (chỉ tải khi cần OCR)
     build.gradle.kts            # ML Kit text-recognition 16.0.0 — CHỈ ở đây
     src/main/java/vn/lawviewer/ocr/MlKitOcrEngine.kt
 ```
@@ -101,7 +101,7 @@ android/
 cd android
 ./gradlew testDebugUnitTest   # chạy OutlineParserTest (không cần máy/emulator)
 ./gradlew assembleDebug       # APK base (không OCR)
-./gradlew bundleRelease       # AAB gồm base + feature-ocr on-demand
+./gradlew bundleRelease       # AAB gồm base + feature_ocr on-demand
 ```
 
 Ký release: dùng chung keystore với Tủ văn bản / QLHS qua biến môi trường

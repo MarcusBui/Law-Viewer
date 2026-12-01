@@ -10,7 +10,7 @@ import java.io.File
  * lấy gì OCR. Nhưng cũng KHÔNG được kèm ML Kit vào APK chính (ML Kit chiếm
  * 38,37 MB .so trong APK 40 MB của TuVanBan-Android). Cách tách:
  * - APK base (module :app): chỉ trích text PDF/DOCX có chữ, KHÔNG có ML Kit.
- * - Module :feature-ocr (dynamic feature, on-demand): chứa ML Kit
+ * - Module :feature_ocr (dynamic feature, on-demand): chứa ML Kit
  *   text-recognition + class MlKitOcrEngine. Chỉ tải/bật khi user mở file scan.
  * - App chỉ biết interface [OcrEngine]; implementation được load bằng reflection
  *   khi module đã cài (xem [OcrEngines.load]). Chưa cài thì trả [NoOcrEngine]
@@ -19,7 +19,7 @@ import java.io.File
  * Luồng khi mở file PDF (xem LawRepository.importLaw):
  * 1. PdfBox trích text trước. Nếu đủ chữ (>= 20 ký tự chữ/số) → dùng text đó, không OCR.
  * 2. Nếu trích được quá ít chữ → file scan → báo ScanDetected, hỏi user có bật OCR không.
- * 3. User đồng ý → OcrInstaller.install() tải :feature-ocr (Play App Bundle) rồi
+ * 3. User đồng ý → OcrInstaller.install() tải :feature_ocr (Play App Bundle) rồi
  *    OCR từng trang khi cần (lazy theo trang đang xem, không OCR cả bộ luật một lúc).
  */
 class OcrNotAvailableException :
@@ -51,7 +51,7 @@ class NoOcrEngine : OcrEngine {
 }
 
 object OcrEngines {
-    /** Tên class implementation trong :feature-ocr (giữ tên này, xem proguard-rules.pro). */
+    /** Tên class implementation trong :feature_ocr (giữ tên này, xem proguard-rules.pro). */
     private const val MLKIT_CLASS = "vn.lawviewer.ocr.MlKitOcrEngine"
 
     /** true khi module OCR đã có trên máy (đã tải dynamic feature). */
@@ -76,7 +76,7 @@ object OcrEngines {
 }
 
 /**
- * Tải module :feature-ocr qua Play App Bundle (SplitInstall).
+ * Tải module :feature_ocr qua Play App Bundle (SplitInstall).
  * Khi chạy bản debug cài bằng APK thường (không qua bundletool/Play), dynamic
  * feature không tải được kiểu này: xem README.md mục "Chạy thử module OCR ở
  * local" (dùng bundletool build-apks).
@@ -87,12 +87,12 @@ object OcrInstaller {
         try {
             val manager = com.google.android.play.core.splitinstall.SplitInstallManagerFactory
                 .create(context.applicationContext)
-            if ("feature-ocr" in manager.installedModules) {
+            if ("feature_ocr" in manager.installedModules) {
                 onResult(true, null)
                 return
             }
             val request = com.google.android.play.core.splitinstall.SplitInstallRequest
-                .newBuilder().addModule("feature-ocr").build()
+                .newBuilder().addModule("feature_ocr").build()
             manager.startInstall(request)
                 .addOnSuccessListener { onResult(true, null) }
                 .addOnFailureListener { e ->
