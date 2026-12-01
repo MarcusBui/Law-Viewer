@@ -70,7 +70,7 @@ fun AppRoot(vm: LawViewModel) {
             text = {
                 Text(
                     "Trích text được quá ít chữ (${s.pageCount} trang), có thể là file scan. " +
-                        "Bật module OCR (tải thêm, không có sẵn trong bản nhẹ) để đọc file này?",
+                        "Bật OCR tiếng Việt (Tesseract, lần đầu tải dữ liệu 531 KB, cần mạng) để đọc file này?",
                 )
             },
             confirmButton = {

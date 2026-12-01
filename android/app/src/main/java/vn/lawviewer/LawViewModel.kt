@@ -228,24 +228,40 @@ class LawViewModel(private val repo: LawRepository) : ViewModel() {
         }
     }
 
-    /** User đồng ý bật OCR cho file scan: OCR từng trang (lần đầu cần mạng để tải model). */
+    /** User đồng ý bật OCR cho file scan: chuẩn bị engine rồi OCR từng trang. */
     fun enableOcrForScan(context: Context) {
         val scan = _scanDetected.value ?: return
         val engine = OcrEngines.load(context)
         if (!engine.isAvailable) {
-            _toast.value = "Máy này không có Google Play Services nên không dùng được OCR."
+            _toast.value = "Máy này không dùng được OCR."
             return
         }
-        runOcr(scan, engine)
+        runOcr(context, scan, engine)
     }
 
-    private fun runOcr(scan: ImportResult.ScanDetected, engine: OcrEngine) {
+    private fun runOcr(context: Context, scan: ImportResult.ScanDetected, engine: OcrEngine) {
         viewModelScope.launch {
             _ocrInstalling.value = true
             try {
                 _scanDetected.value = null
-                _toast.value = "Đang OCR ${scan.pageCount} trang (lần đầu cần mạng để tải model OCR), chờ chút..."
-                when (val res = runCatching { repo.importScannedPdf(scan.doc.id, engine) }.getOrElse {
+                // Chuẩn bị engine (Tesseract: tải vie.traineddata lần đầu, 531 KB,
+                // cần mạng lần đó). Không chuẩn bị được thì thử ML Kit (kém hơn).
+                val readyEngine = try {
+                    _toast.value = "Đang chuẩn bị OCR tiếng Việt (lần đầu tải dữ liệu 531 KB, cần mạng)..."
+                    engine.prepare(context)
+                    engine
+                } catch (e: Exception) {
+                    val fallback = OcrEngines.mlKit(context)
+                    if (fallback.isAvailable) {
+                        _toast.value = "Không tải được dữ liệu OCR tiếng Việt, thử bằng ML Kit (kém hơn)..."
+                        fallback
+                    } else {
+                        _toast.value = e.message ?: "Không chuẩn bị được OCR."
+                        return@launch
+                    }
+                }
+                _toast.value = "Đang OCR ${scan.pageCount} trang bằng ${readyEngine.name}, chờ chút..."
+                when (val res = runCatching { repo.importScannedPdf(scan.doc.id, readyEngine) }.getOrElse {
                     ImportResult.Failed(it.message ?: "OCR thất bại.")
                 }) {
                     is ImportResult.Done -> {

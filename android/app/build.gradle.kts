@@ -14,11 +14,17 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0.0"
+        // Tesseract4Android kèm .so native cho 4 ABI; chỉ giữ ARM (máy thật)
+        // để APK nhẹ — bỏ x86/x86_64 (chỉ có trên giả lập).
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     // KHÔNG còn dynamic feature: :feature_ocr + Play Core từng gây crash lúc mở
-    // khi cài APK lẻ (đã xác nhận ở commit bad48f35). OCR giờ là ML Kit unbundled
-    // qua Play Services, nằm ngay trong module này (xem PlayServicesOcrEngine.kt).
+    // khi cài APK lẻ (đã xác nhận ở commit bad48f35). OCR giờ là Tesseract 5 +
+    // `vie` (TesseractOcrEngine.kt), nằm ngay trong module này; ML Kit chỉ làm
+    // fallback (PlayServicesOcrEngine.kt).
 
     signingConfigs {
         create("release") {
@@ -86,10 +92,16 @@ dependencies {
     // KHÔNG dùng PdfRenderer để trích text — PdfRenderer chỉ render bitmap, không
     // trích được text layer. Xem PdfText.kt.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-    // OCR bằng ML Kit bản "unbundled" qua Google Play Services
-    // (xem PlayServicesOcrEngine.kt). Artifact chỉ ~52 KB thin client, KHÔNG
-    // chứa .so/model nên APK vẫn nhẹ; model OCR do Play Services tải về lần đầu
-    // khi OCR (cần mạng lần đó), các lần sau chạy offline.
+    // OCR chính: Tesseract 5 + model tiếng Việt `vie` (TesseractOcrEngine.kt).
+    // ML Kit Latin KHÔNG có model tiếng Việt nên đọc luật scan rất kém (mất/sai
+    // dấu) — đã đo thực tế trên Tab A11. Tesseract `vie` là engine offline tốt
+    // nhất cho văn bản in tiếng Việt, giống bản Windows.
+    // Tesseract4Android 4.9.0 = Tesseract 5.5.1, hỗ trợ 16 KB page size của
+    // Android 15, minSdk 21; phát hành qua JitPack (xem settings.gradle.kts).
+    implementation("cz.adaptech.tesseract4android:tesseract4android:4.9.0")
+    // OCR dự phòng: ML Kit bản "unbundled" qua Google Play Services
+    // (xem PlayServicesOcrEngine.kt) — chỉ dùng khi Tesseract chưa sẵn sàng
+    // (vd không tải được vie.traineddata). Artifact chỉ ~52 KB thin client.
     // Bản cũ dùng ML Kit bundled trong dynamic feature :feature_ocr + Play Core
     // (SplitInstall) đã gây crash lúc mở app khi cài APK lẻ — bỏ hẳn, xem
     // OcrEngine.kt. Không còn Play Core, không còn dynamic feature.

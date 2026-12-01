@@ -10,7 +10,7 @@ Khung 0.1.0, làm ngày 01/12/2026.
 
 | Bản | Thư mục | Stack | Ghi chú |
 |---|---|---|---|
-| APK (Android) | `android/` | Kotlin + Jetpack Compose, Room + Paging | `vn.lawviewer`, minSdk 26. Không ML Kit trong APK chính. |
+| APK (Android) | `android/` | Kotlin + Jetpack Compose, Room + Paging | `vn.lawviewer`, minSdk 26. OCR chính là Tesseract 5 + `vie` (ML Kit chỉ làm fallback). |
 | EXE (Windows) | `windows/` | Rust + egui/eframe 0.29.1 | Không Tesseract/pdfium.dll trong bản nhẹ. |
 
 Xem chi tiết từng bản trong `android/README.md` và `windows/README.md`.
@@ -20,9 +20,10 @@ Xem chi tiết từng bản trong `android/README.md` và `windows/README.md`.
 - **Trích text trước, OCR sau:** PDF/DOCX có chữ sẵn thì trích thẳng text,
   chính xác 100%, không OCR. File scan (trích được rất ít chữ) mới cần OCR.
 - **OCR là optional, không bỏ hẳn:** Windows dùng feature `ocr`
-  (Tesseract + pdfium), Android dùng ML Kit unbundled qua Play Services
-  (model tải lần đầu khi OCR, không dynamic feature — bản dynamic feature cũ
-  gây crash lúc mở khi cài APK lẻ nên đã bỏ).
+  (Tesseract + pdfium), Android dùng Tesseract 5 + `vie` (ML Kit chỉ làm
+  fallback — ML Kit Latin không có model tiếng Việt nên đọc scan rất kém).
+  Dữ liệu `vie` (531 KB) tải lần đầu khi OCR, không dynamic feature — bản
+  dynamic feature cũ gây crash lúc mở khi cài APK lẻ nên đã bỏ.
   Bản mặc định nhẹ: EXE ~7 MB, APK ~3 MB code (không tính tài nguyên).
 - **Parser đề mục viết mới cả 2 bản:** regex Phần thứ nhất / Chương I / Mục /
   Điều 1. (cả `ĐIỀU 1.`, `Điều 1a.`), DOCX ưu tiên heading `w:pStyle`.

@@ -5,8 +5,9 @@ Xem luật PDF / DOCX với cây đề mục Phần / Chương / Mục / Điều
 
 ## Mục tiêu: nhẹ, nhanh, chính xác
 
-- **Nhẹ:** APK mặc định KHÔNG kèm ML Kit OCR (38 MB `.so` trong APK 40 MB của
-  Tủ văn bản Android) và KHÔNG dùng Apache POI hay material-icons-extended.
+- **Nhẹ:** APK chỉ kèm .so Tesseract cho ARM (arm64-v8a + armeabi-v7a) và KHÔNG
+  dùng Apache POI hay material-icons-extended. Dữ liệu OCR `vie` (531 KB) tải
+  riêng lúc cần, không nhét vào APK.
   PDF trích text bằng PdfBox-Android (Java thuần, Apache-2.0), DOCX đọc thẳng
   `word/document.xml` bằng `ZipFile` (0 dependency).
 - **Nhanh:** parse đề mục 1 lần lúc import, cache vào Room bảng `law_nodes` +
@@ -18,18 +19,23 @@ Xem luật PDF / DOCX với cây đề mục Phần / Chương / Mục / Điều
   dùng trước khi fallback sang regex. Header/footer chạy trang bị loại trước
   khi parse. OCR chỉ là fallback cho file scan, không dùng để đọc luật có chữ.
 
-## OCR: ML Kit qua Play Services (không dynamic feature)
+## OCR: Tesseract 5 + `vie` (ML Kit chỉ làm fallback)
 
 Bản đầu dùng ML Kit "bundled" trong dynamic feature `:feature_ocr` + Play Core
 (SplitInstall) — gây crash lúc mở app khi cài APK lẻ (không qua Play), đã bỏ hẳn
-ở commit bad48f35. Bản này dùng ML Kit "unbundled" qua Google Play Services
-(`play-services-mlkit-text-recognition:19.0.2`, xem `PlayServicesOcrEngine.kt`):
-artifact chỉ ~52 KB thin client, APK vẫn nhẹ; model OCR do Play Services tải về
-lần đầu khi OCR (cần mạng lần đó), các lần sau chạy offline trên máy.
+ở commit bad48f35. Sau đó dùng ML Kit "unbundled" qua Play Services — nhưng
+ML Kit Latin KHÔNG có model tiếng Việt nên đọc luật scan rất kém (mất/sai dấu),
+user báo chất lượng kém trên Tab A11. PaddleOCR/RapidOCR cũng vậy (model latin
+của nó lược hết dấu thanh tiếng Việt). Từ bản này, engine chính là Tesseract 5
+(`TesseractOcrEngine.kt`, `cz.adaptech.tesseract4android:4.9.0` = Tesseract
+5.5.1, hỗ trợ 16 KB page size của Android 15): model `vie` (tessdata_fast,
+531 KB) tải 1 lần lúc OCR đầu tiên (cần mạng lần đó, kiểm tra SHA-256 rồi mới
+dùng), các lần sau chạy offline hoàn toàn. Render trang ở 300 DPI + xám/tăng
+tương phản, PSM 6, LSTM only. Giống bản Windows (cũng Tesseract + `vie`).
 
 Cách bật OCR: mở file scan → app báo rõ "File này là bản scan" → bấm "Bật OCR" →
-app OCR từng trang (render trang → bitmap 2000px → xám/tăng tương phản → ML Kit
-Latin). Máy không có Google Play Services thì mọi lần gọi OCR đều báo
+app tải `vie.traineddata` nếu chưa có rồi OCR từng trang. Không tải được dữ liệu
+thì thử ML Kit qua Play Services (kém hơn); không có engine nào thì báo
 `OcrNotAvailableException` rõ ràng, không lặng lẽ trả text rỗng.
 
 ## "Nhờ Muse đọc hộ" — share thủ công qua chat, KHÔNG phải API tự động
@@ -65,7 +71,7 @@ gửi ảnh đi đâu và KHÔNG gọi API nào. Luồng thật, triển khai đ
 ```
 android/
   settings.gradle.kts / build.gradle.kts / gradle.properties
-  app/                          # APK base (nhẹ, không ML Kit)
+  app/                          # APK (OCR chính: Tesseract 5 + `vie`)
     build.gradle.kts            # Kotlin 1.9.24, AGP 8.5.2, Compose BOM 2024.06.00,
                                 # compileSdk/target 34, minSdk 26, vn.lawviewer 1.0.0,
                                 # Room 2.6.1 + Paging 3.3.2, PdfBox-Android 2.0.27.0
@@ -83,7 +89,8 @@ android/
       PdfPageImage.kt           # Render 1 trang PDF ra PNG (cho Muse đọc hộ)
       MuseHelp.kt               # Prompt + share intent + cảnh báo riêng tư 1 lần
       OcrEngine.kt              # Interface OCR + NoOcrEngine + OcrEngines.load()
-      PlayServicesOcrEngine.kt  # ML Kit unbundled qua Play Services (xem mục OCR trên)
+      TesseractOcrEngine.kt     # Tesseract 5 + `vie` (engine chính, xem mục OCR trên)
+      PlayServicesOcrEngine.kt  # ML Kit unbundled qua Play Services (fallback)
       Model.kt                  # foldVi, LawDoc, ngày tháng (tái dùng từ TuVanBan)
       Theme.kt
     src/test/java/vn/lawviewer/
