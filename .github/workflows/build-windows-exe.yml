@@ -1,0 +1,40 @@
+name: Build Windows EXE (Law Viewer)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'windows/**'
+      - '.github/workflows/build-windows-exe.yml'
+  workflow_dispatch:
+
+jobs:
+  build-exe:
+    name: Build EXE + test parser
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test parser (cargo test)
+        run: cargo test
+
+      - name: Check OCR feature
+        run: cargo check --features ocr
+
+      - name: Build release EXE (ban nhe, khong OCR)
+        run: cargo build --release
+
+      - name: Upload EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: law-viewer-windows
+          path: windows/target/release/law-viewer.exe
+          if-no-files-found: error
+          retention-days: 30
