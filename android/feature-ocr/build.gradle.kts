@@ -9,7 +9,8 @@ android {
 
     defaultConfig {
         minSdk = 26
-        targetSdk = 34
+        // KHÔNG đặt targetSdk ở module dynamic-feature: AGP không cho
+        // (Unresolved reference: targetSdk) — targetSdk lấy từ module app.
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
