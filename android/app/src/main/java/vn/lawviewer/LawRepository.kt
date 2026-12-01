@@ -62,10 +62,12 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
     fun lawFlow(id: String): Flow<LawDoc?> = dao.lawFlow(id).map { it?.toDoc() }
     suspend fun getLaw(id: String): LawDoc? = dao.getLaw(id)?.toDoc()
     fun lawCountFlow(): Flow<Int> = dao.lawCountFlow()
-    suspend fun getNodes(docId: String): List<LawNode> = dao.getNodes(docId).map { it.toNode() }
-    fun nodesFlow(docId: String): Flow<List<LawNode>> = dao.nodesFlow(docId).map { list -> list.map { it.toNode() } }
+    suspend fun getNodes(docId: String): List<LawNode> =
+        dao.getNodes(docId).map { it.toNode().cleaned() }
+    fun nodesFlow(docId: String): Flow<List<LawNode>> =
+        dao.nodesFlow(docId).map { list -> list.map { it.toNode().cleaned() } }
     suspend fun searchNodes(docId: String, query: String): List<LawNode> =
-        dao.searchNodes(docId, foldVi(query.trim())).map { it.toNode() }
+        dao.searchNodes(docId, foldVi(query.trim())).map { it.toNode().cleaned() }
 
     /** Text đã trích, lưu cạnh file gốc — viewer đọc file này, không parse lại. */
     fun extractedTextFile(id: String): File = File(filesDir, "txt_${safe(id)}.txt")
@@ -74,7 +76,10 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
 
     fun readExtractedText(id: String): String {
         val f = extractedTextFile(id)
-        return if (f.exists()) f.readText() else ""
+        // Luật đã import trước bản sửa lỗi "•" (vd Nghị quyết 04.2025) vẫn còn
+        // text bẩn trong máy — sửa lúc đọc để hiển thị sạch mà không cần
+        // import lại file. Luật import mới đã sạch ngay lúc trích (PdfText.kt).
+        return if (f.exists()) repairDotBelow(f.readText()) else ""
     }
 
     private fun safe(s: String) = s.map { if (it.isLetterOrDigit() && it.code < 128 || it == '_' || it == '-') it else '_' }.joinToString("")

@@ -107,7 +107,42 @@ class OutlineParserTest {
         val nodes = OutlineParser.parseOutline(blhsSample)
         val bodies = OutlineParser.sectionBodies(blhsSample, nodes)
         assertEquals(nodes.size, bodies.size)
+        // Thân Phần/Chương chỉ có dòng tiêu đề → bỏ hết (Phần "thứ nhất" khớp
+        // nút số 1 dù displayTitle ghi "Phần thứ 1. ...").
+        assertTrue(bodies[0].isEmpty())
+        assertTrue(bodies[1].isEmpty())
         assertTrue(bodies[2].contains("Bộ luật Hình sự có nhiệm vụ"))
-        assertTrue(bodies[3].contains("Điều 2. Cơ sở của trách nhiệm hình sự"))
+        // Thân Điều 2 KHÔNG còn dòng tiêu đề: viewer đã hiển thị displayTitle
+        // làm tiêu đề in đậm, giữ lại sẽ lặp 2 lần (xấu, như NQ 04.2025).
+        assertTrue(!bodies[3].contains("Điều 2."))
+    }
+
+    @Test
+    fun sectionBodies_dropsTwoLineHeading() {
+        // Tiêu đề Điều 2 của Nghị quyết 04/2025/NQ-HĐTP trải 2 dòng trong PDF.
+        val text = """
+            Điều 2. Về các tình tiết giảm nhẹ trách nhiệm hình sự quy định tại
+            khoản 1 Điều 51 của Bộ luật Hình sự
+            1. “Người phạm tội đã ngăn chặn hoặc làm giảm bớt tác hại của tội phạm”
+            Điều 3. Về tình tiết tăng nặng
+            Nội dung Điều 3.
+        """.trimIndent()
+        val nodes = OutlineParser.parseOutline(text)
+        assertEquals(2, nodes.size)
+        val bodies = OutlineParser.sectionBodies(text, nodes)
+        assertTrue(bodies[0].startsWith("1. “Người phạm tội"))
+        assertTrue(!bodies[0].contains("khoản 1 Điều 51"))
+        assertTrue(bodies[1].contains("Nội dung Điều 3."))
+    }
+
+    @Test
+    fun repairDotBelow_nq04Cases() {
+        // Dấu chấm dưới bị trích thành "•" rời + khoảng trắng giả (file thật NQ 04.2025).
+        assertEquals("Hiệu lực thi hành", repairDotBelow("Hiê• u lư• c thi hành"))
+        assertEquals("Bộ luật Hình sự", repairDotBelow("Bô•  luâ• t Hình sư•"))
+        assertEquals("khoản 1 Điều 51 của Bộ luật Hình sự", repairDotBelow("khoản 1 Điều 51 của Bô•  luâ• t Hình sư•"))
+        // "•" không đi sau nguyên âm thì giữ nguyên (bullet đầu dòng, phân cách).
+        assertEquals("• Nội dung\n• Mục khác", repairDotBelow("• Nội dung\n• Mục khác"))
+        assertEquals("a • b", repairDotBelow("a • b"))
     }
 }

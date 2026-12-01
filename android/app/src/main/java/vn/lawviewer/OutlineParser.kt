@@ -83,6 +83,35 @@ object OutlineParser {
     }
 
     /**
+     * Tiêu đề có thể tràn sang dòng sau trong PDF (vd Điều 2 của Nghị quyết
+     * 04/2025/NQ-HĐTP: dòng 1 "…quy định tại", dòng 2 "khoản 1 Điều 51 của Bộ
+     * luật Hình sự"). Dòng tiếp theo là phần nối của tiêu đề khi nó bắt đầu
+     * bằng chữ thường (nối tiếp câu) và không phải đề mục mới, không phải
+     * Khoản/Điểm ("1.", "a)"). Gộp tối đa 2 dòng. Trả về (tiêu đề mới, chỉ số
+     * dòng đã dùng tới) — giữ giống hệt bản Windows (outline.rs).
+     */
+    private fun joinContinuation(lines: List<String>, i: Int, title: String): Pair<String, Int> {
+        var t = title
+        var idx = i
+        var joined = 0
+        while (joined < 2) {
+            val next = lines.getOrNull(idx + 1)?.trim() ?: break
+            if (next.isEmpty() || isHeaderFooter(next)) break
+            val first = next.first()
+            if (!first.isLowerCase()) break
+            if (Regex("""^[a-z]\)""").containsMatchIn(next)) break
+            if (Regex("""^\d+[.)]""").containsMatchIn(next)) break
+            if (PART.find(next) != null || CHAPTER.find(next) != null ||
+                SECTION.find(next) != null || ARTICLE.find(next) != null
+            ) break
+            t = "$t $next".trim()
+            idx++
+            joined++
+        }
+        return t to idx
+    }
+
+    /**
      * Parse toàn bộ text thành cây đề mục, giữ nguyên thứ tự xuất hiện.
      * Chỉ trả Phần/Chương/Mục/Điều (level 1–4); Khoản/Điểm nằm trong thân Điều.
      */
@@ -140,6 +169,9 @@ object OutlineParser {
                         i++
                     }
                 }
+                val (joinedTitle, joinedIdx) = joinContinuation(lines, i, title)
+                title = joinedTitle
+                i = joinedIdx
                 nodes.add(LawNode(level = 3, number = section.groupValues[1], title = title, lineNo = start))
                 i++
                 continue
@@ -158,6 +190,9 @@ object OutlineParser {
                         i++
                     }
                 }
+                val (joinedTitle, joinedIdx) = joinContinuation(lines, i, title)
+                title = joinedTitle
+                i = joinedIdx
                 nodes.add(LawNode(level = 4, number = article.groupValues[1], title = title, lineNo = start))
                 i++
                 continue
@@ -171,13 +206,62 @@ object OutlineParser {
      * Cắt thân của từng nút: text từ lineNo của nút tới lineNo của nút tiếp theo
      * (cùng hoặc cao hơn không quan trọng — thân Điều chỉ tới Điều/Phần/Chương/Mục
      * kế tiếp). Trả map theo vị trí nút trong danh sách.
+     *
+     * BỎ các dòng tiêu đề ở đầu thân: viewer đã hiển thị displayTitle làm tiêu
+     * đề in đậm, giữ lại dòng đó trong thân sẽ thành tiêu đề lặp 2 lần (xấu —
+     * thấy rõ ở Nghị quyết 04.2025: "Điều 1. Phạm vi điều chỉnh" hiện 2 lần
+     * liền). Tiêu đề có thể trải 2 dòng trong PDF (vd Điều 2 của NQ 04.2025),
+     * nên bỏ dần từng dòng đầu chừng nào chúng còn là tiền tố của tiêu đề.
      */
     fun sectionBodies(rawText: String, nodes: List<LawNode>): List<String> {
         val lines = Normalizer.normalize(rawText, Normalizer.Form.NFC).lines()
         return nodes.mapIndexed { idx, node ->
             val end = nodes.getOrNull(idx + 1)?.lineNo ?: lines.size
-            lines.subList(node.lineNo.coerceAtMost(lines.size), end.coerceAtMost(lines.size))
-                .joinToString("\n").trim()
+            val section = lines.subList(
+                node.lineNo.coerceAtMost(lines.size),
+                end.coerceAtMost(lines.size),
+            )
+            section.drop(dropHeadingLines(section, node)).joinToString("\n").trim()
         }
+    }
+
+    /** Đếm số dòng đầu section thuộc về tiêu đề (bỏ chúng, viewer đã hiển thị). */
+    private fun dropHeadingLines(section: List<String>, node: LawNode): Int {
+        var rest = foldVi(node.displayTitle).replace(Regex("\\s+"), " ").trim()
+        if (rest.isEmpty()) return 0
+        var drop = 0
+        var firstNonEmpty = true
+        for (line in section) {
+            val f = foldVi(line).replace(Regex("\\s+"), " ").trim()
+            if (f.isEmpty()) {
+                drop++
+                continue
+            }
+            // Phần: dòng "Phần thứ nhất" khớp nút Phần số 1 dù displayTitle ghi
+            // "Phần thứ 1. ..." (số đã chuẩn hóa từ chữ sang số) — khớp bằng
+            // số gốc rồi bỏ, phần còn lại cần khớp là tên đề mục.
+            if (firstNonEmpty && node.level == 1) {
+                val part = PART.find(line)
+                if (part != null && partNumber(part.groupValues[1]) == node.number) {
+                    rest = foldVi(node.title).replace(Regex("\\s+"), " ").trim()
+                    drop++
+                    firstNonEmpty = false
+                    if (rest.isEmpty()) break
+                    continue
+                }
+            }
+            firstNonEmpty = false
+            // Dòng này phải là tiền tố của phần tiêu đề còn lại, dừng đúng ranh
+            // giới từ (tránh "Điều 1" khớp nhầm "Điều 10...").
+            val next = rest.getOrNull(f.length)
+            if (rest == f || (rest.startsWith(f) && (next == ' ' || next == '.'))) {
+                rest = rest.substring(f.length).trimStart(' ', '.')
+                drop++
+                if (rest.isEmpty()) break
+            } else {
+                break
+            }
+        }
+        return drop
     }
 }

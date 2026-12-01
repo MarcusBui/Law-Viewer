@@ -10,6 +10,7 @@
 //! "Hà Nội, ngày ...") bị loại trước khi parse để không làm bẩn cây.
 
 use crate::extract::{HeadingStyle, Paragraph};
+use crate::model::fold_vi;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -143,7 +144,81 @@ fn normalize_phan_number(raw: &str) -> String {
 /// Parse cây đề mục từ toàn văn. Trả về các node theo đúng thứ tự xuất hiện.
 /// Dòng tên IN HOA ngay sau "Phần thứ nhất" / "Chương I" được lấy làm title
 /// của node đó và không tạo node riêng.
+/// Sửa lỗi trích text PDF tiếng Việt: dấu chấm dưới bị trích thành "•" rời.
+///
+/// Nguyên nhân (đã kiểm chứng bằng file thật Nghị quyết 04/2025/NQ-HĐTP, trích
+/// bằng PdfBox): font của file mã hóa dấu chấm dưới thành 1 glyph riêng, bảng
+/// ToUnicode map glyph đó thành U+2022 "•". Kết quả: "ệ" → "ê•", "ộ" → "ô•",
+/// "ậ" → "â•", "ự" → "ư•", kèm khoảng trắng giả sau "•" ("Hiệu" thành
+/// "Hiê• u", "Bộ luật" thành "Bô•  luâ• t").
+/// Cách sửa (giữ giống hệt bản Android, TextClean.kt): nguyên âm không dấu +
+/// "•" → nguyên âm có dấu chấm dưới; nuốt khoảng trắng sau "•": ≥ 2 trắng thì
+/// giữ 1 (trắng thật giữa 2 từ), 0–1 trắng thì bỏ (trắng giả trong từ).
+/// "•" không đi sau nguyên âm (bullet đầu dòng...) thì giữ nguyên.
+pub fn repair_dot_below(text: &str) -> String {
+    if !text.contains('•') {
+        return text.to_string();
+    }
+    let dotted = |c: char| -> Option<char> {
+        Some(match c {
+            'a' => 'ạ',
+            'ă' => 'ặ',
+            'â' => 'ậ',
+            'e' => 'ẹ',
+            'ê' => 'ệ',
+            'i' => 'ị',
+            'o' => 'ọ',
+            'ô' => 'ộ',
+            'ơ' => 'ợ',
+            'u' => 'ụ',
+            'ư' => 'ự',
+            'y' => 'ỵ',
+            'A' => 'Ạ',
+            'Ă' => 'Ặ',
+            'Â' => 'Ậ',
+            'E' => 'Ẹ',
+            'Ê' => 'Ệ',
+            'I' => 'Ị',
+            'O' => 'Ọ',
+            'Ô' => 'Ộ',
+            'Ơ' => 'Ợ',
+            'U' => 'Ụ',
+            'Ư' => 'Ự',
+            'Y' => 'Ỵ',
+            _ => return None,
+        })
+    };
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '•' && i > 0 {
+            if let Some(d) = dotted(chars[i - 1]) {
+                // Nguyên âm ngay trước "•" đã đẩy vào out — thay bằng bản có dấu.
+                out.pop();
+                out.push(d);
+                let mut spaces = 0;
+                while i + 1 < chars.len() && chars[i + 1] == ' ' {
+                    spaces += 1;
+                    i += 1;
+                }
+                if spaces >= 2 {
+                    out.push(' ');
+                }
+                i += 1;
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 pub fn parse_outline(text: &str) -> Vec<LawNode> {
+    // Sửa lỗi "•" trước khi tách dòng để cây đề mục cũng sạch.
+    let text = repair_dot_below(text);
     // Chuẩn hóa dòng: gộp khoảng trắng, bỏ dòng trống (giữ line_no theo
     // dòng đã lọc — app cắt nội dung theo cùng danh sách dòng này).
     let lines: Vec<String> = text
@@ -152,6 +227,43 @@ pub fn parse_outline(text: &str) -> Vec<LawNode> {
         .filter(|l| !l.is_empty())
         .collect();
     parse_outline_lines(&lines)
+}
+
+/// Tiêu đề có thể tràn sang dòng sau trong PDF (vd Điều 2 của Nghị quyết
+/// 04/2025/NQ-HĐTP: dòng 1 "…quy định tại", dòng 2 "khoản 1 Điều 51 của Bộ
+/// luật Hình sự"). Dòng tiếp theo là phần nối của tiêu đề khi nó bắt đầu
+/// bằng chữ thường (nối tiếp câu) và không phải đề mục mới, không phải
+/// Khoản/Điểm ("1.", "a)"). Gộp tối đa 2 dòng. Trả về (tiêu đề mới, chỉ số
+/// dòng đã dùng tới) — giữ giống hệt bản Android (OutlineParser).
+fn join_continuation(lines: &[String], i: usize, title: &str) -> (String, usize) {
+    let mut t = title.to_string();
+    let mut idx = i;
+    let mut joined = 0;
+    while joined < 2 {
+        let Some(next) = lines.get(idx + 1) else {
+            break;
+        };
+        let n = next.trim();
+        if n.is_empty() || is_header_footer(n) {
+            break;
+        }
+        let Some(first) = n.chars().next() else {
+            break;
+        };
+        if !first.is_lowercase() {
+            break;
+        }
+        if looks_like_heading(n) {
+            break;
+        }
+        if rx!(r"^[a-z]\)").is_match(n) || rx!(r"^\d+[.)]").is_match(n) {
+            break;
+        }
+        t = format!("{t} {n}").trim().to_string();
+        idx += 1;
+        joined += 1;
+    }
+    (t, idx)
 }
 
 fn parse_outline_lines(lines: &[String]) -> Vec<LawNode> {
@@ -208,11 +320,14 @@ fn parse_outline_lines(lines: &[String]) -> Vec<LawNode> {
 
         // --- Mục: "Mục 1. ..." ---
         if let Some(c) = rx!(r"(?i)^Mục\s+(\d+)\.?\s+(.+)$").captures(line) {
+            let start = i;
+            let (title, ni) = join_continuation(lines, i, c[2].trim());
+            i = ni;
             nodes.push(LawNode {
                 level: OutlineLevel::Muc,
                 number: c[1].to_string(),
-                title: c[2].trim().to_string(),
-                line_no: i,
+                title,
+                line_no: start,
             });
             in_dieu = false;
             i += 1;
@@ -223,6 +338,7 @@ fn parse_outline_lines(lines: &[String]) -> Vec<LawNode> {
         // Lưu ý: "ĐIỀU KHOẢN CƠ BẢN" (tên Chương) không khớp vì sau "ĐIỀU"
         // không phải số — regex yêu cầu \d+ nên an toàn.
         if let Some(c) = rx!(r"(?i)^Điều\s+(\d+[a-z]?)\.?\s+(.+)$").captures(line) {
+            let start = i;
             let title = c[2].trim().to_string();
             // "Điều 1." đứng một mình (tên ở dòng sau) thì lấy dòng sau làm tên.
             let title = if title.is_empty() {
@@ -230,11 +346,13 @@ fn parse_outline_lines(lines: &[String]) -> Vec<LawNode> {
             } else {
                 title
             };
+            let (title, ni) = join_continuation(lines, i, &title);
+            i = ni;
             nodes.push(LawNode {
                 level: OutlineLevel::Dieu,
                 number: c[1].to_string(),
                 title,
-                line_no: i,
+                line_no: start,
             });
             in_dieu = true;
             i += 1;
@@ -360,6 +478,11 @@ pub fn outline_from_paragraphs(paras: &[Paragraph]) -> Vec<LawNode> {
 
 /// Cắt nội dung của node thứ `idx`: từ dòng của node tới dòng của node
 /// tiếp theo (không gồm dòng đó). Trả về các dòng (đã lọc trống).
+///
+/// BỎ các dòng tiêu đề ở đầu: viewer đã hiển thị `display()` làm tiêu đề in
+/// đậm, giữ lại sẽ thành tiêu đề lặp 2 lần (xấu — thấy rõ ở Nghị quyết
+/// 04.2025: "Điều 1. Phạm vi điều chỉnh" hiện 2 lần liền). Tiêu đề có thể
+/// trải 2 dòng trong PDF nên bỏ dần chừng nào chúng còn là tiền tố của tiêu đề.
 pub fn section_lines<'a>(lines: &'a [String], nodes: &[LawNode], idx: usize) -> &'a [String] {
     if idx >= nodes.len() {
         return &[];
@@ -370,17 +493,83 @@ pub fn section_lines<'a>(lines: &'a [String], nodes: &[LawNode], idx: usize) -> 
         .map(|n| n.line_no.min(lines.len()))
         .unwrap_or(lines.len());
     if end <= start {
-        &[]
-    } else {
-        &lines[start..end]
+        return &[];
     }
+    let section = &lines[start..end];
+    let drop = drop_heading_lines(section, &nodes[idx]);
+    &section[drop..]
+}
+
+/// Đếm số dòng đầu section thuộc về tiêu đề (bỏ chúng, viewer đã hiển thị).
+/// Giữ giống hệt bản Android (OutlineParser.dropHeadingLines).
+fn drop_heading_lines(section: &[String], node: &LawNode) -> usize {
+    let mut rest = fold_vi(&node.display())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if rest.is_empty() {
+        return 0;
+    }
+    let mut drop = 0;
+    let mut first_non_empty = true;
+    for line in section {
+        let f = fold_vi(line)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if f.is_empty() {
+            drop += 1;
+            continue;
+        }
+        // Phần: dòng "Phần thứ nhất" khớp nút Phần số 1 dù display() ghi
+        // "Phần 1. ..." (số đã chuẩn hóa từ chữ sang số) — khớp bằng số
+        // gốc rồi bỏ, phần còn lại cần khớp là tên đề mục.
+        if first_non_empty && node.level == OutlineLevel::Phan {
+            if let Some(c) = rx!(
+                r"(?i)^Phần thứ\s+(nhất|hai|ba|bốn|tư|năm|sáu|bảy|tám|chín|mười|[IVXLCDM]+|\d+)\b"
+            )
+            .captures(line)
+            {
+                let num = normalize_phan_number(c.get(1).map(|m| m.as_str()).unwrap_or(""));
+                if num == node.number {
+                    rest = fold_vi(&node.title)
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    drop += 1;
+                    first_non_empty = false;
+                    if rest.is_empty() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        }
+        first_non_empty = false;
+        // Dòng này phải là tiền tố của phần tiêu đề còn lại, dừng đúng ranh
+        // giới từ (tránh "Điều 1" khớp nhầm "Điều 10..."). fold_vi cho ra
+        // ASCII nên đo bằng byte được.
+        let next = rest.as_bytes().get(f.len()).copied();
+        if rest == f || (rest.starts_with(&f) && (next == Some(b' ') || next == Some(b'.'))) {
+            rest = rest[f.len()..].trim_start_matches([' ', '.']).to_string();
+            drop += 1;
+            if rest.is_empty() {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    drop
 }
 
 /// Chia toàn văn thành các dòng đã chuẩn hóa (gộp khoảng trắng, bỏ trống)
 /// — cùng cách `parse_outline` dùng để tính `line_no`, để app cắt nội
-/// dung theo node không bị lệch dòng.
+/// dung theo node không bị lệch dòng. Sửa lỗi "•" (dấu chấm dưới bị trích
+/// rời) ngay ở đây để dòng hiển thị sạch.
 pub fn clean_lines(text: &str) -> Vec<String> {
     text.lines()
+        .map(|l| repair_dot_below(l))
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|l| !l.is_empty())
         .collect()
@@ -467,9 +656,60 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
         let lines = clean_lines(text);
         let nodes = parse_outline(text);
         assert_eq!(nodes.len(), 2);
+        // Thân Điều KHÔNG còn dòng tiêu đề: viewer đã hiển thị display()
+        // làm tiêu đề in đậm, giữ lại sẽ lặp 2 lần (xấu, như NQ 04.2025).
         let s0 = section_lines(&lines, &nodes, 0);
-        assert_eq!(s0, &["Điều 1. Nhiệm vụ".to_string(), "Nội dung 1.".to_string()]);
+        assert_eq!(s0, &["Nội dung 1.".to_string()]);
         let s1 = section_lines(&lines, &nodes, 1);
-        assert_eq!(s1, &["Điều 2. Cơ sở".to_string(), "Nội dung 2.".to_string()]);
+        assert_eq!(s1, &["Nội dung 2.".to_string()]);
+    }
+
+    #[test]
+    fn section_lines_bo_tieu_de_2_dong() {
+        // Tiêu đề Điều 2 của Nghị quyết 04/2025/NQ-HĐTP trải 2 dòng trong PDF.
+        // Bản Windows còn tách Khoản thành nút riêng nên nodes = [Điều 2, Khoản 1, Điều 3].
+        let text = "Điều 2. Về các tình tiết giảm nhẹ trách nhiệm hình sự quy định tại\nkhoản 1 Điều 51 của Bộ luật Hình sự\n1. “Người phạm tội đã ngăn chặn hoặc làm giảm bớt tác hại của tội phạm”\nquy định tại điểm a khoản 1 Điều 51 của Bộ luật Hình sự là thuộc một\nĐiều 3. Về tình tiết tăng nặng\nNội dung Điều 3.";
+        let lines = clean_lines(text);
+        let nodes = parse_outline(text);
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(
+            nodes[0].title,
+            "Về các tình tiết giảm nhẹ trách nhiệm hình sự quy định tại khoản 1 Điều 51 của Bộ luật Hình sự"
+        );
+        // Thân Điều 2 chỉ còn dòng tiêu đề (Khoản 1 là nút riêng) → bỏ hết.
+        let s0 = section_lines(&lines, &nodes, 0);
+        assert!(s0.is_empty());
+        // Thân Khoản 1: bỏ dòng "1. ..." (đã là tiêu đề), giữ dòng nối tiếp.
+        let s1 = section_lines(&lines, &nodes, 1);
+        assert_eq!(
+            s1,
+            &["quy định tại điểm a khoản 1 Điều 51 của Bộ luật Hình sự là thuộc một"
+                .to_string()]
+        );
+        let s2 = section_lines(&lines, &nodes, 2);
+        assert_eq!(s2, &["Nội dung Điều 3.".to_string()]);
+    }
+
+    #[test]
+    fn repair_dot_below_nq04() {
+        // Dấu chấm dưới bị trích thành "•" rời + khoảng trắng giả (file thật NQ 04.2025).
+        assert_eq!(
+            repair_dot_below("Hiê• u lư• c thi hành"),
+            "Hiệu lực thi hành"
+        );
+        assert_eq!(
+            repair_dot_below("Bô•  luâ• t Hình sư•"),
+            "Bộ luật Hình sự"
+        );
+        assert_eq!(
+            repair_dot_below("khoản 1 Điều 51 của Bô•  luâ• t Hình sư•"),
+            "khoản 1 Điều 51 của Bộ luật Hình sự"
+        );
+        // "•" không đi sau nguyên âm thì giữ nguyên (bullet đầu dòng, phân cách).
+        assert_eq!(
+            repair_dot_below("• Nội dung\n• Mục khác"),
+            "• Nội dung\n• Mục khác"
+        );
+        assert_eq!(repair_dot_below("a • b"), "a • b");
     }
 }

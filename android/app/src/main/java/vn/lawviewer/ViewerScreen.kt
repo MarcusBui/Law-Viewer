@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Divider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -31,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -79,11 +81,17 @@ fun ViewerScreen(vm: LawViewModel) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
         Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-            Text(d.title.ifEmpty { d.fileName ?: "Luật" }, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Text(
-                listOf(d.code, formatDate(d.date), d.issuer).filter { it.isNotEmpty() }.joinToString(" • "),
-                fontSize = 13.sp, color = Muted,
-            )
+            Text(prettyTitle(d), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            // Chỉ hiện dòng số/ngày/cơ quan khi có dữ liệu thật — formatDate("")
+            // trả "---" nên trước đây luật chưa parse được metadata hiện "---" trơ trọi.
+            val subtitle = listOf(
+                d.code,
+                d.date.let { if (it.isEmpty()) "" else formatDate(it) },
+                d.issuer,
+            ).filter { it.isNotEmpty() && it != "---" }.joinToString(" • ")
+            if (subtitle.isNotEmpty()) {
+                Text(subtitle, fontSize = 13.sp, color = Muted)
+            }
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = viewerQuery,
@@ -214,17 +222,37 @@ private fun ContentList(
     state: androidx.compose.foundation.lazy.LazyListState,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(state = state, modifier = modifier.background(Color.White).padding(12.dp)) {
-        itemsIndexed(sections) { _, section ->
-            Text(section.node.displayTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(section.body, fontSize = 15.sp, lineHeight = 22.sp)
+    LazyColumn(state = state, modifier = modifier.background(Color.White).padding(16.dp)) {
+        itemsIndexed(sections) { index, section ->
+            if (index > 0) {
+                Divider(color = CardBorder, thickness = 1.dp)
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+            // Tiêu đề in đậm 1 lần duy nhất: thân Điều đã bỏ dòng tiêu đề
+            // (OutlineParser.sectionBodies) nên không còn lặp 2 lần nữa.
+            Text(section.node.displayTitle, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                section.body,
+                fontSize = 15.sp,
+                lineHeight = 23.sp,
+                textAlign = TextAlign.Justify,
+            )
             Spacer(modifier = Modifier.height(16.dp))
         }
         if (sections.isEmpty()) {
             item { Text("Luật này chưa có nội dung trích được (file scan).", color = Muted) }
         }
     }
+}
+
+/** Tiêu đề hiển thị: tên luật nếu có, không thì tên file bỏ đuôi + gạch dưới. */
+private fun prettyTitle(doc: LawDoc): String {
+    if (doc.title.isNotBlank()) return doc.title
+    val name = doc.fileName?.trim().orEmpty()
+    if (name.isEmpty()) return "Luật"
+    return name.substringBeforeLast('.').replace('_', ' ')
+        .replace(Regex("\\s+"), " ").trim().ifEmpty { "Luật" }
 }
 
 /** Hộp paste kết quả Muse: paste → preview cây Điều → bấm Lưu mới ghi vào Room. */
