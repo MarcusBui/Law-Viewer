@@ -4,6 +4,7 @@
     <!-- Không cần quyền đọc bộ nhớ: file được chọn qua Storage Access Framework
          (ACTION_OPEN_DOCUMENT), app chỉ giữ quyền truy cập URI đã cấp. -->
     <application
+        android:name=".LawViewerApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
