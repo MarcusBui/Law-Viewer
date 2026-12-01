@@ -1,5 +1,6 @@
 package vn.lawviewer
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -20,18 +21,32 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Divider
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,144 +55,51 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
 /**
- * Màn hình xem luật, giống ảnh mẫu user gửi:
- * - Trái: cây đề mục Phần / Chương / Mục / Điều (bấm → nhảy tới Điều).
- * - Phải: nội dung theo Điều.
- * - Tablet / màn rộng (>= 840dp): 2 cột thật. Điện thoại: đề mục ở trên (thu gọn
- *   được), nội dung ở dưới — cùng 1 code, không làm 2 màn hình riêng.
- * - Tìm trong luật: ô tìm không dấu (foldVi) lọc cây đề mục; bấm kết quả thì
- *   nhảy tới Điều đó.
- * - "Nhờ Muse đọc hộ" + "Nhập kết quả từ Muse": chỉ hiện khi Điều đang xem
- *   trích text được ít ký tự (file scan khó) — xem LawViewModel.sectionNeedsMuseHelp.
- *
- * Phase 1 UX/UI (skill ui-ux-pro-max): chữ qua MaterialTheme.typography, màu qua
- * colorScheme (sáng/tối theo hệ thống), thân văn bản serif 16sp/26sp, nội dung
- * giới hạn 680dp căn giữa (65–75 ký tự/dòng), hàng đề mục tối thiểu 48dp.
+ * Màn hình xem luật — Phase 3 UX/UI (skill ui-ux-pro-max):
+ * - TopAppBar thật: nút back "←" về danh sách + tiêu đề luật + actions
+ *   (cỡ chữ A, chế độ đọc ☾, mở đề mục ☰ trên điện thoại).
+ * - Tablet (>= 840dp): đề mục là panel trái 320dp. Điện thoại: đề mục thành
+ *   NavigationDrawer (vuốt/bấm ☰), ô tìm trong đề mục nằm ngay trên panel.
+ * - Chế độ đọc (Sáng/Sepia/Tối) + cỡ chữ (15/16/18) chỉ đổi vùng nội dung,
+ *   lưu theo máy (SharedPreferences). Nội dung tối đa 680dp căn giữa.
+ * - Thanh tiến độ đọc dưới app bar + nút "↑" về đầu trang khi cuộn xa.
+ * - "Nhờ Muse đọc hộ" gom vào card cảnh báo (chỉ hiện khi Điều đang xem khó đọc).
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ViewerScreen(vm: LawViewModel) {
     val context = LocalContext.current
-    val doc by vm.currentDoc.collectAsState()
-    val nodes by vm.nodes.collectAsState()
-    val sections by vm.sections.collectAsState()
-    val selected by vm.selectedNodeIndex.collectAsState()
-    val viewerQuery by vm.viewerQuery.collectAsState()
+    LaunchedEffect(Unit) { vm.loadReadingPrefs(context) }
+
     val showPrivacy by vm.showPrivacyDialog.collectAsState()
     val pendingPage by vm.pendingMusePage.collectAsState()
-    val museBusy by vm.museHelpBusy.collectAsState()
     val showPaste by vm.showPasteDialog.collectAsState()
 
-    val contentState = rememberLazyListState()
-    // Nhảy tới Điều khi bấm cây đề mục.
-    LaunchedEffect(selected) {
-        selected?.let { contentState.scrollToItem(it.coerceIn(0, (sections.size - 1).coerceAtLeast(0))) }
-    }
-
-    val d = doc ?: return
-    val filteredNodes = remember(nodes, viewerQuery) {
-        if (viewerQuery.isBlank()) nodes
-        else {
-            val kw = foldVi(viewerQuery.trim())
-            nodes.filter { foldVi(it.displayTitle).contains(kw) }
-        }
-    }
-    // Điều đang chọn (mặc định Điều đầu tiên) — dùng cho nút Muse đọc hộ.
-    val currentSection = selected ?: 0
-    val needsHelp = vm.sectionNeedsMuseHelp(currentSection)
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
-        Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-            Text(prettyTitle(d), style = MaterialTheme.typography.titleLarge)
-            // Chỉ hiện dòng số/ngày/cơ quan khi có dữ liệu thật — formatDate("")
-            // trả "---" nên trước đây luật chưa parse được metadata hiện "---" trơ trọi.
-            val subtitle = listOf(
-                d.code,
-                d.date.let { if (it.isEmpty()) "" else formatDate(it) },
-                d.issuer,
-            ).filter { it.isNotEmpty() && it != "---" }.joinToString(" • ")
-            if (subtitle.isNotEmpty()) {
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = viewerQuery,
-                onValueChange = { vm.setViewerQuery(it) },
-                label = { Text("Tìm trong luật (gõ không dấu cũng được)") },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-            )
-            // Hàng nút Muse: chỉ hiện khi Điều đang xem khó đọc (scan).
-            if (needsHelp) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = { vm.onMuseHelpClicked(context, currentSection) },
-                        enabled = !museBusy,
-                    ) { Text(if (museBusy) "Đang chụp trang..." else "Nhờ Muse đọc hộ") }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    OutlinedButton(onClick = { vm.openPasteImport(currentSection) }) {
-                        Text("Nhập kết quả từ Muse")
+        val closeDrawer: () -> Unit = { scope.launch { drawerState.close() } }
+        val openDrawer: () -> Unit = { scope.launch { drawerState.open() } }
+        if (wide) {
+            ViewerScaffold(vm, wide = true, onOpenDrawer = openDrawer)
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    ModalDrawerSheet {
+                        OutlinePanel(vm, modifier = Modifier.fillMaxSize(), onAfterSelect = closeDrawer)
                     }
-                }
-                Text(
-                    "Trang/Điều này trích text được ít chữ (file scan). Nhờ Muse đọc hộ " +
-                        "chỉ gửi đúng 1 trang đang xem, không gửi cả file.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            if (wide) {
-                Row(modifier = Modifier.weight(1f)) {
-                    OutlineList(
-                        nodes = filteredNodes,
-                        allNodes = nodes,
-                        selected = selected,
-                        onSelect = { vm.selectNode(nodes.indexOf(it)) },
-                        modifier = Modifier.width(320.dp),
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    // Nội dung giới hạn 680dp căn giữa (65–75 ký tự/dòng).
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-                        ContentList(
-                            sections = sections,
-                            state = contentState,
-                            modifier = Modifier.widthIn(max = 680.dp).fillMaxHeight(),
-                        )
-                    }
-                }
-            } else {
-                var outlineExpanded by remember { mutableStateOf(true) }
-                TextButton(onClick = { outlineExpanded = !outlineExpanded }) {
-                    Text(if (outlineExpanded) "Ẩn đề mục ▲" else "Hiện đề mục ▼ (${nodes.size} mục)")
-                }
-                if (outlineExpanded) {
-                    OutlineList(
-                        nodes = filteredNodes,
-                        allNodes = nodes,
-                        selected = selected,
-                        onSelect = { vm.selectNode(nodes.indexOf(it)) },
-                        modifier = Modifier.fillMaxWidth().height(220.dp),
-                    )
-                }
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-                    ContentList(
-                        sections = sections,
-                        state = contentState,
-                        modifier = Modifier.widthIn(max = 680.dp).fillMaxHeight(),
-                    )
-                }
-            }
-            Row {
-                TextButton(onClick = { vm.backHome() }) { Text("← Về danh sách") }
+                },
+            ) {
+                ViewerScaffold(vm, wide = false, onOpenDrawer = openDrawer)
             }
         }
     }
@@ -209,6 +131,227 @@ fun ViewerScreen(vm: LawViewModel) {
     // ---- Nhập kết quả từ Muse: paste → preview cây → Lưu mới ghi ----
     if (showPaste) {
         PasteResultDialog(vm)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ViewerScaffold(vm: LawViewModel, wide: Boolean, onOpenDrawer: () -> Unit) {
+    val doc by vm.currentDoc.collectAsState()
+    val sections by vm.sections.collectAsState()
+    val selected by vm.selectedNodeIndex.collectAsState()
+    val museBusy by vm.museHelpBusy.collectAsState()
+    val fontSize by vm.readingFontSize.collectAsState()
+    val readingTheme by vm.readingTheme.collectAsState()
+
+    val contentState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var fontMenuOpen by remember { mutableStateOf(false) }
+    var themeMenuOpen by remember { mutableStateOf(false) }
+
+    // Nhảy tới Điều khi bấm cây đề mục.
+    LaunchedEffect(selected) {
+        selected?.let { contentState.scrollToItem(it.coerceIn(0, (sections.size - 1).coerceAtLeast(0))) }
+    }
+
+    val d = doc ?: return
+    val currentSection = selected ?: 0
+    val needsHelp = vm.sectionNeedsMuseHelp(currentSection)
+    val colors = readingColors(readingTheme)
+    val progress = if (sections.size > 1) {
+        contentState.firstVisibleItemIndex.toFloat() / (sections.size - 1)
+    } else {
+        0f
+    }
+    val showTopButton = contentState.firstVisibleItemIndex > 2
+    val subtitle = listOf(
+        d.code,
+        d.date.let { if (it.isEmpty()) "" else formatDate(it) },
+        d.issuer,
+    ).filter { it.isNotEmpty() && it != "---" }.joinToString(" • ")
+
+    Scaffold(
+        topBar = {
+            Column {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                prettyTitle(d),
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (subtitle.isNotEmpty()) {
+                                Text(
+                                    subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    },
+                    navigationIcon = {
+                        TextButton(onClick = { vm.backHome() }) {
+                            Text("←", style = MaterialTheme.typography.titleLarge)
+                        }
+                    },
+                    actions = {
+                        if (!wide) {
+                            TextButton(onClick = onOpenDrawer) {
+                                Text("☰", style = MaterialTheme.typography.titleLarge)
+                            }
+                        }
+                        TextButton(onClick = { fontMenuOpen = true }) {
+                            Text("A", style = MaterialTheme.typography.titleMedium)
+                        }
+                        DropdownMenu(
+                            expanded = fontMenuOpen,
+                            onDismissRequest = { fontMenuOpen = false },
+                        ) {
+                            listOf(15 to "Nhỏ", 16 to "Vừa", 18 to "Lớn").forEach { (size, label) ->
+                                DropdownMenuItem(
+                                    text = { Text("$label ($size)") },
+                                    onClick = { vm.setReadingFontSize(size); fontMenuOpen = false },
+                                    trailingIcon = { if (fontSize == size) Text("✓") },
+                                )
+                            }
+                        }
+                        TextButton(onClick = { themeMenuOpen = true }) {
+                            Text("☾", style = MaterialTheme.typography.titleLarge)
+                        }
+                        DropdownMenu(
+                            expanded = themeMenuOpen,
+                            onDismissRequest = { themeMenuOpen = false },
+                        ) {
+                            listOf(
+                                ReadingTheme.Light to "Sáng",
+                                ReadingTheme.Sepia to "Sepia",
+                                ReadingTheme.Dark to "Tối",
+                            ).forEach { (theme, label) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = { vm.setReadingTheme(theme); themeMenuOpen = false },
+                                    trailingIcon = { if (readingTheme == theme) Text("✓") },
+                                )
+                            }
+                        }
+                    },
+                )
+                if (sections.isNotEmpty()) {
+                    LinearProgressIndicator(
+                        progress = progress,
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                }
+            }
+        },
+        floatingActionButton = {
+            if (showTopButton) {
+                SmallFloatingActionButton(
+                    onClick = { scope.launch { contentState.scrollToItem(0) } },
+                ) { Text("↑", style = MaterialTheme.typography.titleLarge) }
+            }
+        },
+    ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            if (needsHelp) {
+                MuseHelpCard(vm, currentSection, museBusy)
+            }
+            if (wide) {
+                Row(modifier = Modifier.weight(1f)) {
+                    OutlinePanel(vm, modifier = Modifier.width(320.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
+                    // Nội dung giới hạn 680dp căn giữa (65–75 ký tự/dòng).
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                        ContentList(
+                            sections = sections,
+                            state = contentState,
+                            fontSize = fontSize,
+                            colors = colors,
+                            modifier = Modifier.widthIn(max = 680.dp).fillMaxHeight(),
+                        )
+                    }
+                }
+            } else {
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                    ContentList(
+                        sections = sections,
+                        state = contentState,
+                        fontSize = fontSize,
+                        colors = colors,
+                        modifier = Modifier.widthIn(max = 680.dp).fillMaxHeight(),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Màu vùng nội dung theo chế độ đọc — chỉ đổi vùng đọc, không đổi theme app. */
+private data class ReadingColors(val bg: Color, val text: Color, val muted: Color, val divider: Color)
+
+private fun readingColors(theme: ReadingTheme): ReadingColors = when (theme) {
+    ReadingTheme.Light -> ReadingColors(
+        bg = Color.White,
+        text = Color(0xFF0F172A),
+        muted = Color(0xFF475569),
+        divider = Color(0xFFE2E8F0),
+    )
+    ReadingTheme.Sepia -> ReadingColors(
+        bg = Color(0xFFFDF6E3),
+        text = Color(0xFF433422),
+        muted = Color(0xFF7A6A4F),
+        divider = Color(0xFFE5D9B8),
+    )
+    ReadingTheme.Dark -> ReadingColors(
+        bg = Color(0xFF1B211D),
+        text = Color(0xFFE8EDE9),
+        muted = Color(0xFF9AA79E),
+        divider = Color(0xFF2C3831),
+    )
+}
+
+/** Panel đề mục: ô tìm không dấu + cây Phần/Chương/Mục/Điều (dùng chung cho
+ * panel tablet và drawer điện thoại). */
+@Composable
+private fun OutlinePanel(
+    vm: LawViewModel,
+    modifier: Modifier = Modifier,
+    onAfterSelect: () -> Unit = {},
+) {
+    val viewerQuery by vm.viewerQuery.collectAsState()
+    val nodes by vm.nodes.collectAsState()
+    val selected by vm.selectedNodeIndex.collectAsState()
+    val filteredNodes = remember(nodes, viewerQuery) {
+        if (viewerQuery.isBlank()) nodes
+        else {
+            val kw = foldVi(viewerQuery.trim())
+            nodes.filter { foldVi(it.displayTitle).contains(kw) }
+        }
+    }
+    Column(modifier = modifier.background(MaterialTheme.colorScheme.surface)) {
+        OutlinedTextField(
+            value = viewerQuery,
+            onValueChange = { vm.setViewerQuery(it) },
+            label = { Text("Tìm trong đề mục") },
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            singleLine = true,
+        )
+        OutlineList(
+            nodes = filteredNodes,
+            allNodes = nodes,
+            selected = selected,
+            onSelect = { node ->
+                vm.selectNode(nodes.indexOf(node))
+                onAfterSelect()
+            },
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -249,26 +392,39 @@ private fun OutlineList(
 private fun ContentList(
     sections: List<LawSection>,
     state: androidx.compose.foundation.lazy.LazyListState,
+    fontSize: Int,
+    colors: ReadingColors,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
         state = state,
-        modifier = modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp),
+        modifier = modifier.background(colors.bg).padding(16.dp),
     ) {
         itemsIndexed(sections) { index, section ->
             if (index > 0) {
-                Divider(color = MaterialTheme.colorScheme.outline, thickness = 1.dp)
+                Divider(color = colors.divider, thickness = 1.dp)
                 Spacer(modifier = Modifier.height(16.dp))
             }
             // Tiêu đề in đậm 1 lần duy nhất: thân Điều đã bỏ dòng tiêu đề
             // (OutlineParser.sectionBodies) nên không còn lặp 2 lần nữa.
-            Text(section.node.displayTitle, style = MaterialTheme.typography.titleMedium)
+            Text(
+                section.node.displayTitle,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = (fontSize + 2).sp,
+                    lineHeight = ((fontSize + 2) * 1.33f).sp,
+                    color = colors.text,
+                ),
+            )
             Spacer(modifier = Modifier.height(6.dp))
-            // Thân văn bản: serif 16sp/26sp — đọc dài đỡ mỏi, giống văn bản giấy.
+            // Thân văn bản: serif, cỡ chữ theo chế độ đọc (15/16/18).
             Text(
                 section.body,
-                style = MaterialTheme.typography.bodyLarge,
-                fontFamily = FontFamily.Serif,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = fontSize.sp,
+                    lineHeight = (fontSize * 1.625f).sp,
+                    fontFamily = FontFamily.Serif,
+                    color = colors.text,
+                ),
                 textAlign = TextAlign.Justify,
             )
             Spacer(modifier = Modifier.height(16.dp))
@@ -277,8 +433,45 @@ private fun ContentList(
             item {
                 Text(
                     "Luật này chưa có nội dung trích được (file scan).",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.muted,
                 )
+            }
+        }
+    }
+}
+
+/** Card "Nhờ Muse đọc hộ" — chỉ hiện khi Điều đang xem khó đọc (file scan). */
+@Composable
+private fun MuseHelpCard(vm: LawViewModel, section: Int, museBusy: Boolean) {
+    val context = LocalContext.current
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                "Trang này trích text được ít chữ (file scan).",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                "Nhờ Muse đọc hộ chỉ gửi đúng 1 trang đang xem, không gửi cả file.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row {
+                Button(
+                    onClick = { vm.onMuseHelpClicked(context, section) },
+                    enabled = !museBusy,
+                ) { Text(if (museBusy) "Đang chụp trang..." else "Nhờ Muse đọc hộ") }
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedButton(onClick = { vm.openPasteImport(section) }) {
+                    Text("Nhập kết quả từ Muse")
+                }
             }
         }
     }

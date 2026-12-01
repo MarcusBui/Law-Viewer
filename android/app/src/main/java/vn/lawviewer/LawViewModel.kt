@@ -11,13 +11,18 @@ import androidx.paging.cachedIn
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class LawScreen { Home, Viewer }
+
+/** Chế độ đọc trong Viewer (Phase 3 UX/UI) — chỉ đổi vùng nội dung, không đổi theme app. */
+enum class ReadingTheme { Light, Sepia, Dark }
 
 data class LawSection(val node: LawNode, val body: String)
 
@@ -40,6 +45,48 @@ class LawViewModel(private val repo: LawRepository) : ViewModel() {
     val laws: Flow<PagingData<LawDoc>> = _query.debounce(200)
         .flatMapLatest { q -> repo.pagedLaws(q, _sortByTitle.value) }
         .cachedIn(viewModelScope)
+
+    /** Tổng số luật đã import — hiện ở TopAppBar màn hình chính (Phase 2). */
+    val lawCount: StateFlow<Int> = repo.lawCountFlow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    /** Đang import file (FAB hiện vòng xoay, không bấm thêm được). */
+    private val _importing = MutableStateFlow(false)
+    val importing: StateFlow<Boolean> = _importing.asStateFlow()
+
+    // ---- Chế độ đọc (Phase 3 UX/UI): cỡ chữ + theme vùng nội dung ----
+    private val _readingFontSize = MutableStateFlow(16)
+    val readingFontSize: StateFlow<Int> = _readingFontSize.asStateFlow()
+
+    private val _readingTheme = MutableStateFlow(ReadingTheme.Light)
+    val readingTheme: StateFlow<ReadingTheme> = _readingTheme.asStateFlow()
+
+    private var prefsContext: Context? = null
+
+    /** Đọc cỡ chữ + chế độ đọc đã lưu (gọi 1 lần khi mở Viewer). */
+    fun loadReadingPrefs(context: Context) {
+        prefsContext = context.applicationContext
+        val prefs = prefsContext!!.getSharedPreferences("lawviewer_prefs", Context.MODE_PRIVATE)
+        _readingFontSize.value = prefs.getInt("reading_font_size", 16).coerceIn(15, 18)
+        _readingTheme.value = try {
+            ReadingTheme.valueOf(prefs.getString("reading_theme", "Light") ?: "Light")
+        } catch (e: Exception) {
+            ReadingTheme.Light
+        }
+    }
+
+    fun setReadingFontSize(size: Int) {
+        val v = size.coerceIn(15, 18)
+        _readingFontSize.value = v
+        prefsContext?.getSharedPreferences("lawviewer_prefs", Context.MODE_PRIVATE)
+            ?.edit()?.putInt("reading_font_size", v)?.apply()
+    }
+
+    fun setReadingTheme(theme: ReadingTheme) {
+        _readingTheme.value = theme
+        prefsContext?.getSharedPreferences("lawviewer_prefs", Context.MODE_PRIVATE)
+            ?.edit()?.putString("reading_theme", theme.name)?.apply()
+    }
 
     private val _currentDoc = MutableStateFlow<LawDoc?>(null)
     val currentDoc: StateFlow<LawDoc?> = _currentDoc.asStateFlow()
@@ -189,6 +236,7 @@ class LawViewModel(private val repo: LawRepository) : ViewModel() {
     fun setQuery(q: String) { _query.value = q }
     fun setViewerQuery(q: String) { _viewerQuery.value = q }
     fun toggleSort() { _sortByTitle.value = !_sortByTitle.value }
+    fun setSort(sortByTitle: Boolean) { _sortByTitle.value = sortByTitle }
     fun clearToast() { _toast.value = null }
     fun dismissScanDialog() { _scanDetected.value = null }
 
@@ -215,15 +263,20 @@ class LawViewModel(private val repo: LawRepository) : ViewModel() {
 
     fun importLaw(uri: Uri) {
         viewModelScope.launch {
-            when (val res = repo.importLaw(uri)) {
-                is ImportResult.Done -> {
-                    _toast.value = "Đã thêm luật (${res.nodeCount} đề mục)."
+            _importing.value = true
+            try {
+                when (val res = repo.importLaw(uri)) {
+                    is ImportResult.Done -> {
+                        _toast.value = "Đã thêm luật (${res.nodeCount} đề mục)."
+                    }
+                    is ImportResult.ScanDetected -> {
+                        // Báo rõ file scan, hỏi bật OCR — không lặng lẽ lưu luật rỗng.
+                        _scanDetected.value = res
+                    }
+                    is ImportResult.Failed -> _toast.value = res.message
                 }
-                is ImportResult.ScanDetected -> {
-                    // Báo rõ file scan, hỏi bật OCR — không lặng lẽ lưu luật rỗng.
-                    _scanDetected.value = res
-                }
-                is ImportResult.Failed -> _toast.value = res.message
+            } finally {
+                _importing.value = false
             }
         }
     }
