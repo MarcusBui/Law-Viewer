@@ -120,8 +120,15 @@ Mockup xem trước: `ux-redesign/mockup.html` (Home mới + Viewer tablet + Vie
    **✅ ĐÃ LÀM 02/12/2026** (Theme.kt + HomeScreen.kt + ViewerScreen.kt; thân văn bản dùng
    `FontFamily.Serif` hệ thống, chưa bundle font riêng).
 2. **Phase 2 — Home mới:** TopAppBar + card list + chip scan + empty state + FAB import.
+   **✅ ĐÃ LÀM 02/12/2026** (commit ef9b11bf: HomeScreen.kt + LawViewModel `lawCount`/
+   `importing`/`setSort`; Lazy dùng `itemKey` theo id). Khác mockup 1 chỗ: ô tìm giữ
+   luôn hiển thị dưới app bar (không bấm mở rộng) vì là cách tìm luật chính trên tablet.
 3. **Phase 3 — Viewer mới:** TopAppBar (back + actions) + drawer trên điện thoại + chế độ đọc
    (sáng/sepia/tối) + cỡ chữ + thanh tiến độ + về đầu trang.
+   **✅ ĐÃ LÀM 02/12/2026** (commit ef9b11bf: ViewerScreen.kt + LawViewModel `ReadingTheme`,
+   `readingFontSize`/`readingTheme` lưu SharedPreferences `lawviewer_prefs`). Khác mockup
+   1 chỗ: không có icon tìm riêng trên app bar — ô "Tìm trong đề mục" nằm ngay trên
+   panel/drawer đề mục (bấm ☰ trên điện thoại là tới ô tìm).
 4. **Phase 4 — Dark mode đầy đủ:** kiểm tra tương phản 4.5:1 từng token ở cả 2 theme.
 5. **Phase 5 — Windows:** cuộn liên tục + cùng token + toggle sáng/tối.
 
