@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.paging.compose.collectAsLazyPagingItems
 
 /** Danh sách luật đã import (paging 50/trang, tìm không dấu qua SQL LIKE). */
@@ -38,8 +38,12 @@ fun HomeScreen(vm: LawViewModel) {
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        Text("Law Viewer", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("Xem luật PDF / DOCX — cây đề mục Phần / Chương / Điều", fontSize = 13.sp, color = Muted)
+        Text("Law Viewer", style = MaterialTheme.typography.titleLarge)
+        Text(
+            "Xem luật PDF / DOCX — cây đề mục Phần / Chương / Điều",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Spacer(modifier = Modifier.height(8.dp))
         OutlinedTextField(
             value = query,
@@ -63,18 +67,32 @@ fun HomeScreen(vm: LawViewModel) {
                         .clickable { vm.openLaw(doc) }
                         .padding(vertical = 10.dp),
                 ) {
-                    Text(doc.title.ifEmpty { doc.fileName ?: "Luật" }, fontWeight = FontWeight.Bold)
+                    Text(
+                        doc.title.ifEmpty { doc.fileName ?: "Luật" },
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
                     Text(
                         listOf(doc.code, formatDate(doc.date), doc.issuer).filter { it.isNotEmpty() }.joinToString(" • "),
-                        fontSize = 13.sp, color = Muted,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (doc.needsOcr) {
-                        Text("File scan — cần bật OCR mới đọc được", fontSize = 13.sp, color = Amber)
+                        Text(
+                            "File scan — cần bật OCR mới đọc được",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
                     }
                 }
             }
             if (laws.itemCount == 0) {
-                item { Text("Chưa có luật nào. Bấm \"Thêm file PDF / DOCX\" để thêm.", color = Muted) }
+                item {
+                    Text(
+                        "Chưa có luật nào. Bấm \"Thêm file PDF / DOCX\" để thêm.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

@@ -2,21 +2,26 @@ package vn.lawviewer
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Divider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -28,13 +33,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 
 /**
  * Màn hình xem luật, giống ảnh mẫu user gửi:
@@ -46,6 +52,10 @@ import androidx.compose.ui.unit.sp
  *   nhảy tới Điều đó.
  * - "Nhờ Muse đọc hộ" + "Nhập kết quả từ Muse": chỉ hiện khi Điều đang xem
  *   trích text được ít ký tự (file scan khó) — xem LawViewModel.sectionNeedsMuseHelp.
+ *
+ * Phase 1 UX/UI (skill ui-ux-pro-max): chữ qua MaterialTheme.typography, màu qua
+ * colorScheme (sáng/tối theo hệ thống), thân văn bản serif 16sp/26sp, nội dung
+ * giới hạn 680dp căn giữa (65–75 ký tự/dòng), hàng đề mục tối thiểu 48dp.
  */
 @Composable
 fun ViewerScreen(vm: LawViewModel) {
@@ -81,7 +91,7 @@ fun ViewerScreen(vm: LawViewModel) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val wide = maxWidth >= 840.dp
         Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-            Text(prettyTitle(d), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(prettyTitle(d), style = MaterialTheme.typography.titleLarge)
             // Chỉ hiện dòng số/ngày/cơ quan khi có dữ liệu thật — formatDate("")
             // trả "---" nên trước đây luật chưa parse được metadata hiện "---" trơ trọi.
             val subtitle = listOf(
@@ -90,7 +100,11 @@ fun ViewerScreen(vm: LawViewModel) {
                 d.issuer,
             ).filter { it.isNotEmpty() && it != "---" }.joinToString(" • ")
             if (subtitle.isNotEmpty()) {
-                Text(subtitle, fontSize = 13.sp, color = Muted)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
@@ -116,7 +130,8 @@ fun ViewerScreen(vm: LawViewModel) {
                 Text(
                     "Trang/Điều này trích text được ít chữ (file scan). Nhờ Muse đọc hộ " +
                         "chỉ gửi đúng 1 trang đang xem, không gửi cả file.",
-                    fontSize = 12.sp, color = Muted,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
@@ -130,7 +145,14 @@ fun ViewerScreen(vm: LawViewModel) {
                         modifier = Modifier.width(320.dp),
                     )
                     Spacer(modifier = Modifier.width(12.dp))
-                    ContentList(sections = sections, state = contentState, modifier = Modifier.weight(1f))
+                    // Nội dung giới hạn 680dp căn giữa (65–75 ký tự/dòng).
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                        ContentList(
+                            sections = sections,
+                            state = contentState,
+                            modifier = Modifier.widthIn(max = 680.dp).fillMaxHeight(),
+                        )
+                    }
                 }
             } else {
                 var outlineExpanded by remember { mutableStateOf(true) }
@@ -146,7 +168,13 @@ fun ViewerScreen(vm: LawViewModel) {
                         modifier = Modifier.fillMaxWidth().height(220.dp),
                     )
                 }
-                ContentList(sections = sections, state = contentState, modifier = Modifier.weight(1f))
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
+                    ContentList(
+                        sections = sections,
+                        state = contentState,
+                        modifier = Modifier.widthIn(max = 680.dp).fillMaxHeight(),
+                    )
+                }
             }
             Row {
                 TextButton(onClick = { vm.backHome() }) { Text("← Về danh sách") }
@@ -192,7 +220,7 @@ private fun OutlineList(
     onSelect: (LawNode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(modifier = modifier.background(Color.White)) {
+    LazyColumn(modifier = modifier.background(MaterialTheme.colorScheme.surface)) {
         itemsIndexed(nodes) { _, node ->
             val index = allNodes.indexOf(node)
             val indent = when (node.level) {
@@ -203,13 +231,14 @@ private fun OutlineList(
             }
             Text(
                 text = node.displayTitle,
-                fontSize = if (node.level <= 2) 15.sp else 14.sp,
+                style = if (node.level <= 2) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                 fontWeight = if (node.level <= 2) FontWeight.Bold else FontWeight.Normal,
-                color = if (index == selected) Brand else Ink,
+                color = if (index == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clickable { onSelect(node) }
-                    .background(if (index == selected) BrandSoft else Color.Transparent)
+                    .background(if (index == selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                     .padding(start = indent, top = 6.dp, bottom = 6.dp, end = 8.dp),
             )
         }
@@ -222,26 +251,35 @@ private fun ContentList(
     state: androidx.compose.foundation.lazy.LazyListState,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(state = state, modifier = modifier.background(Color.White).padding(16.dp)) {
+    LazyColumn(
+        state = state,
+        modifier = modifier.background(MaterialTheme.colorScheme.surface).padding(16.dp),
+    ) {
         itemsIndexed(sections) { index, section ->
             if (index > 0) {
-                Divider(color = CardBorder, thickness = 1.dp)
+                Divider(color = MaterialTheme.colorScheme.outline, thickness = 1.dp)
                 Spacer(modifier = Modifier.height(16.dp))
             }
             // Tiêu đề in đậm 1 lần duy nhất: thân Điều đã bỏ dòng tiêu đề
             // (OutlineParser.sectionBodies) nên không còn lặp 2 lần nữa.
-            Text(section.node.displayTitle, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(section.node.displayTitle, style = MaterialTheme.typography.titleMedium)
             Spacer(modifier = Modifier.height(6.dp))
+            // Thân văn bản: serif 16sp/26sp — đọc dài đỡ mỏi, giống văn bản giấy.
             Text(
                 section.body,
-                fontSize = 15.sp,
-                lineHeight = 23.sp,
+                style = MaterialTheme.typography.bodyLarge,
+                fontFamily = FontFamily.Serif,
                 textAlign = TextAlign.Justify,
             )
             Spacer(modifier = Modifier.height(16.dp))
         }
         if (sections.isEmpty()) {
-            item { Text("Luật này chưa có nội dung trích được (file scan).", color = Muted) }
+            item {
+                Text(
+                    "Luật này chưa có nội dung trích được (file scan).",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -268,7 +306,8 @@ private fun PasteResultDialog(vm: LawViewModel) {
                 Text(
                     "Paste text Muse trả về vào ô dưới. App parse lại cây đề mục " +
                         "để bạn xem trước — chỉ khi bạn bấm Lưu thì mới ghi vào máy.",
-                    fontSize = 13.sp, color = Muted,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
@@ -279,13 +318,20 @@ private fun PasteResultDialog(vm: LawViewModel) {
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 if (pasted.isNotBlank() && preview.isEmpty()) {
-                    Text("Không parse được đề mục nào từ text này — kiểm tra lại định dạng Điều.", color = Danger)
+                    Text(
+                        "Không parse được đề mục nào từ text này — kiểm tra lại định dạng Điều.",
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
                 if (preview.isNotEmpty()) {
-                    Text("Preview: ${preview.size} mục", fontWeight = FontWeight.Bold)
+                    Text(
+                        "Preview: ${preview.size} mục",
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
                     LazyColumn(modifier = Modifier.height(160.dp)) {
                         itemsIndexed(preview) { _, n ->
-                            Text(n.displayTitle, fontSize = 13.sp)
+                            Text(n.displayTitle, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
