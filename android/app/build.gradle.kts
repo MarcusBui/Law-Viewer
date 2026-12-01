@@ -89,6 +89,12 @@ dependencies {
     // Tải dynamic feature :feature_ocr qua Play (SplitInstall). Thư viện nhỏ, chỉ
     // để gọi API tải module — KHÔNG chứa model OCR, không nặng như ML Kit.
     implementation("com.google.android.play:core:1.10.3")
+    // Cần cho manifest gộp của dynamic-feature :feature_ocr: ML Kit khai báo
+    // meta-data com.google.android.gms.version = @integer/google_play_services_version,
+    // nhưng dependency implementation của module feature KHÔNG hiện ra ở bước link
+    // resource của module base (lỗi AAPT trên CI dù feature_ocr đã có basement).
+    // Basement chỉ là code Java/Kotlin, không có .so nên APK base vẫn nhẹ.
+    implementation("com.google.android.gms:play-services-basement:18.5.0")
     // KHÔNG có ML Kit ở module app — OCR nằm ở :feature_ocr, chỉ tải khi cần.
     // KHÔNG có Apache POI, KHÔNG có thư viện license/khóa kích hoạt.
     testImplementation("junit:junit:4.13.2")
