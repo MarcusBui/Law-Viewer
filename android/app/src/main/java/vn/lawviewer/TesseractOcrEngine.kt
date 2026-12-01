@@ -76,12 +76,14 @@ class TesseractOcrEngine(context: Context) : OcrEngine {
             }
             try {
                 // datapath = filesDir (chứa thư mục con tessdata/vie.traineddata).
-                if (!api.init(appContext.filesDir.absolutePath, "vie")) {
+                // Tesseract4Android không có end() như tess-two cũ — dọn dẹp
+                // bằng recycle(), init có sẵn tham số OEM (LSTM only).
+                if (!api.init(appContext.filesDir.absolutePath, "vie", TessBaseAPI.OEM_LSTM_ONLY)) {
                     error("Không khởi động được Tesseract.")
                 }
             } finally {
                 try {
-                    api.end()
+                    api.recycle()
                 } catch (e: Exception) {
                 }
             }
@@ -145,16 +147,15 @@ class TesseractOcrEngine(context: Context) : OcrEngine {
                 pfd.close()
                 error("Không mở được file PDF.")
             }
-            // Init 1 lần cho cả bộ luật, end() sau cùng để không rò bộ nhớ native.
+            // Init 1 lần cho cả bộ luật, recycle() sau cùng để không rò bộ nhớ native.
             val api = TessBaseAPI()
             try {
                 if (renderer.pageCount == 0) error("PDF không có trang nào.")
                 // datapath = filesDir (chứa thư mục con tessdata/vie.traineddata).
-                if (!api.init(appContext.filesDir.absolutePath, "vie")) {
+                if (!api.init(appContext.filesDir.absolutePath, "vie", TessBaseAPI.OEM_LSTM_ONLY)) {
                     error("Không khởi động được Tesseract.")
                 }
                 api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK
-                api.setVariable("tessedit_ocr_engine_mode", "1") // LSTM only
                 api.setVariable("preserve_interword_spaces", "1")
                 val sb = StringBuilder()
                 for (idx in indices) {
@@ -177,7 +178,7 @@ class TesseractOcrEngine(context: Context) : OcrEngine {
                 sb.toString()
             } finally {
                 try {
-                    api.end()
+                    api.recycle()
                 } catch (e: Exception) {
                 }
                 renderer.close()
