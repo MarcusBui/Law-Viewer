@@ -20,7 +20,9 @@ Xem chi tiết từng bản trong `android/README.md` và `windows/README.md`.
 - **Trích text trước, OCR sau:** PDF/DOCX có chữ sẵn thì trích thẳng text,
   chính xác 100%, không OCR. File scan (trích được rất ít chữ) mới cần OCR.
 - **OCR là optional, không bỏ hẳn:** Windows dùng feature `ocr`
-  (Tesseract + pdfium), Android dùng dynamic feature `:feature_ocr` (ML Kit).
+  (Tesseract + pdfium), Android dùng ML Kit unbundled qua Play Services
+  (model tải lần đầu khi OCR, không dynamic feature — bản dynamic feature cũ
+  gây crash lúc mở khi cài APK lẻ nên đã bỏ).
   Bản mặc định nhẹ: EXE ~7 MB, APK ~3 MB code (không tính tài nguyên).
 - **Parser đề mục viết mới cả 2 bản:** regex Phần thứ nhất / Chương I / Mục /
   Điều 1. (cả `ĐIỀU 1.`, `Điều 1a.`), DOCX ưu tiên heading `w:pStyle`.

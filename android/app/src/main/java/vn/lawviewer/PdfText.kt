@@ -41,8 +41,8 @@ interface PdfTextExtractor {
  * KHÔNG dùng android.graphics.pdf.PdfRenderer để trích text: PdfRenderer chỉ
  * render trang thành bitmap, không có API lấy text layer — bản TuVanBan-Android
  * cũ phải OCR cả trang chỉ để lấy vài dòng metadata, vừa chậm vừa sai dấu.
- * PdfRenderer chỉ còn dùng ở module OCR (feature_ocr) để render trang scan
- * thành bitmap cho ML Kit, đúng vai trò của nó.
+ * PdfRenderer chỉ còn dùng ở engine OCR (PlayServicesOcrEngine.kt) để render
+ * trang scan thành bitmap cho ML Kit, đúng vai trò của nó.
  *
  * Lưu ý: PDF scan (không có text layer) sẽ trích được ~0 chữ — đó KHÔNG phải lỗi,
  * LawRepository sẽ báo "file scan, cần bật OCR" thay vì trả text rỗng lặng lẽ.

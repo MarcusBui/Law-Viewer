@@ -14,7 +14,7 @@ dependencyResolutionManagement {
 }
 rootProject.name = "LawViewer"
 include(":app")
-// TẠM TẮT để chẩn đoán crash lúc mở: module OCR tách riêng, chỉ tải khi cần
-// (xem OcrEngine.kt + README.md). APK mặc định (base) KHÔNG chứa ML Kit;
-// module này là dynamic feature on-demand.
-// include(":feature_ocr")
+// KHÔNG còn module :feature_ocr: dynamic feature + Play Core từng gây crash lúc
+// mở khi cài APK lẻ (commit bad48f35 đã tắt để chẩn đoán, user xác nhận mở được).
+// OCR giờ dùng ML Kit unbundled qua Play Services, nằm ngay trong :app
+// (xem OcrEngine.kt + PlayServicesOcrEngine.kt).

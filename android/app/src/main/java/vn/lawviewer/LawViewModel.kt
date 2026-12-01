@@ -228,43 +228,35 @@ class LawViewModel(private val repo: LawRepository) : ViewModel() {
         }
     }
 
-    /** User đồng ý bật OCR cho file scan: tải module rồi OCR từng trang. */
+    /** User đồng ý bật OCR cho file scan: OCR từng trang (lần đầu cần mạng để tải model). */
     fun enableOcrForScan(context: Context) {
         val scan = _scanDetected.value ?: return
-        val engine = OcrEngines.load()
-        if (engine.isAvailable) {
-            runOcr(scan)
+        val engine = OcrEngines.load(context)
+        if (!engine.isAvailable) {
+            _toast.value = "Máy này không có Google Play Services nên không dùng được OCR."
             return
         }
-        _ocrInstalling.value = true
-        OcrInstaller.install(context) { ok, err ->
-            _ocrInstalling.value = false
-            if (ok) {
-                runOcr(scan)
-            } else {
-                _toast.value = err ?: "Không tải được module OCR."
-            }
-        }
+        runOcr(scan, engine)
     }
 
-    private fun runOcr(scan: ImportResult.ScanDetected) {
+    private fun runOcr(scan: ImportResult.ScanDetected, engine: OcrEngine) {
         viewModelScope.launch {
-            val engine = OcrEngines.load()
-            if (!engine.isAvailable) {
-                _toast.value = "Module OCR chưa cài được trên máy này."
-                return@launch
-            }
-            _scanDetected.value = null
-            _toast.value = "Đang OCR ${scan.pageCount} trang, chờ chút..."
-            when (val res = runCatching { repo.importScannedPdf(scan.doc.id, engine) }.getOrElse {
-                ImportResult.Failed(it.message ?: "OCR thất bại.")
-            }) {
-                is ImportResult.Done -> {
-                    _toast.value = "OCR xong (${res.nodeCount} đề mục)."
-                    openLaw(res.doc)
+            _ocrInstalling.value = true
+            try {
+                _scanDetected.value = null
+                _toast.value = "Đang OCR ${scan.pageCount} trang (lần đầu cần mạng để tải model OCR), chờ chút..."
+                when (val res = runCatching { repo.importScannedPdf(scan.doc.id, engine) }.getOrElse {
+                    ImportResult.Failed(it.message ?: "OCR thất bại.")
+                }) {
+                    is ImportResult.Done -> {
+                        _toast.value = "OCR xong (${res.nodeCount} đề mục)."
+                        openLaw(res.doc)
+                    }
+                    is ImportResult.Failed -> _toast.value = res.message
+                    is ImportResult.ScanDetected -> _toast.value = "OCR xong vẫn không đọc được chữ."
                 }
-                is ImportResult.Failed -> _toast.value = res.message
-                is ImportResult.ScanDetected -> _toast.value = "OCR xong vẫn không đọc được chữ."
+            } finally {
+                _ocrInstalling.value = false
             }
         }
     }

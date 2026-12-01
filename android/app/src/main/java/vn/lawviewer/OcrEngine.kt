@@ -1,32 +1,35 @@
 package vn.lawviewer
 
 import android.content.Context
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import java.io.File
 
 /**
- * OCR — module TÁCH RIÊNG, optional, KHÔNG có trong APK mặc định.
+ * OCR — nằm ngay trong module :app, KHÔNG còn tách module riêng.
  *
- * Quyết định (sửa theo yêu cầu user 01/12): OCR KHÔNG được bỏ hẳn — file scan thì
- * lấy gì OCR. Nhưng cũng KHÔNG được kèm ML Kit vào APK chính (ML Kit chiếm
- * 38,37 MB .so trong APK 40 MB của TuVanBan-Android). Cách tách:
- * - APK base (module :app): chỉ trích text PDF/DOCX có chữ, KHÔNG có ML Kit.
- * - Module :feature_ocr (dynamic feature, on-demand): chứa ML Kit
- *   text-recognition + class MlKitOcrEngine. Chỉ tải/bật khi user mở file scan.
- * - App chỉ biết interface [OcrEngine]; implementation được load bằng reflection
- *   khi module đã cài (xem [OcrEngines.load]). Chưa cài thì trả [NoOcrEngine]
- *   và UI báo rõ "file scan, cần bật OCR" thay vì lặng lẽ trả text rỗng.
+ * Lịch sử: bản đầu dùng ML Kit "bundled" trong dynamic feature :feature_ocr
+ * (SplitInstall + Play Core) — gây crash lúc mở app trên Tab A11 khi cài APK lẻ
+ * (không qua Play), đã tắt ở commit bad48f35. Bản này dùng ML Kit "unbundled"
+ * qua Google Play Services ([PlayServicesOcrEngine]): artifact chỉ ~52 KB thin
+ * client, APK vẫn nhẹ; model OCR do Play Services tải về lần đầu khi OCR
+ * (cần mạng lần đó), các lần sau chạy offline trên máy.
+ *
+ * App chỉ biết interface [OcrEngine]; implementation là [PlayServicesOcrEngine].
+ * Máy không có Google Play Services thì trả [NoOcrEngine] và UI báo rõ
+ * "file scan, cần bật OCR" thay vì lặng lẽ trả text rỗng.
  *
  * Luồng khi mở file PDF (xem LawRepository.importLaw):
  * 1. PdfBox trích text trước. Nếu đủ chữ (>= 20 ký tự chữ/số) → dùng text đó, không OCR.
  * 2. Nếu trích được quá ít chữ → file scan → báo ScanDetected, hỏi user có bật OCR không.
- * 3. User đồng ý → OcrInstaller.install() tải :feature_ocr (Play App Bundle) rồi
- *    OCR từng trang khi cần (lazy theo trang đang xem, không OCR cả bộ luật một lúc).
+ * 3. User đồng ý → OCR từng trang khi cần (lazy theo trang đang xem, không OCR
+ *    cả bộ luật một lúc). Lần đầu cần mạng để tải model, các lần sau offline.
  */
 class OcrNotAvailableException :
-    Exception("File scan, cần bật OCR mới đọc được. OCR là module tải thêm, không có sẵn trong bản nhẹ.")
+    Exception("File scan, cần bật OCR mới đọc được. Máy này không có Google Play Services nên không dùng được OCR.")
 
 interface OcrEngine {
-    /** true khi engine này OCR được thật (module đã cài + model có sẵn). */
+    /** true khi engine này OCR được thật (Play Services có sẵn). */
     val isAvailable: Boolean
     val name: String
     /** OCR 1 trang PDF (pageIndex 0-based). Trả text trích được, có thể rỗng. */
@@ -41,7 +44,7 @@ interface OcrEngine {
     }
 }
 
-/** Engine rỗng dùng khi module OCR chưa cài — mọi lần gọi đều báo rõ lý do. */
+/** Engine rỗng dùng khi máy không có Google Play Services — mọi lần gọi đều báo rõ lý do. */
 class NoOcrEngine : OcrEngine {
     override val isAvailable: Boolean = false
     override val name: String = "OCR chưa bật"
@@ -51,55 +54,18 @@ class NoOcrEngine : OcrEngine {
 }
 
 object OcrEngines {
-    /** Tên class implementation trong :feature_ocr (giữ tên này, xem proguard-rules.pro). */
-    private const val MLKIT_CLASS = "vn.lawviewer.ocr.MlKitOcrEngine"
-
-    /** true khi module OCR đã có trên máy (đã tải dynamic feature). */
-    fun isInstalled(): Boolean {
+    /**
+     * Trả engine OCR thật nếu máy có Google Play Services, ngược lại trả
+     * [NoOcrEngine]. Không throw. (Play Services có sẵn trên hầu hết máy Android,
+     * kể cả Tab A11 của user.)
+     */
+    fun load(context: Context): OcrEngine {
         return try {
-            Class.forName(MLKIT_CLASS) != null
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /** Load engine thật nếu module đã cài, ngược lại trả NoOcrEngine. Không throw. */
-    fun load(): OcrEngine {
-        return try {
-            val cls = Class.forName(MLKIT_CLASS)
-            val inst = cls.getDeclaredConstructor().newInstance()
-            inst as OcrEngine
+            val code = GoogleApiAvailability.getInstance()
+                .isGooglePlayServicesAvailable(context.applicationContext)
+            if (code == ConnectionResult.SUCCESS) PlayServicesOcrEngine() else NoOcrEngine()
         } catch (e: Exception) {
             NoOcrEngine()
-        }
-    }
-}
-
-/**
- * Tải module :feature_ocr qua Play App Bundle (SplitInstall).
- * Khi chạy bản debug cài bằng APK thường (không qua bundletool/Play), dynamic
- * feature không tải được kiểu này: xem README.md mục "Chạy thử module OCR ở
- * local" (dùng bundletool build-apks).
- * onResult(true) = đã cài xong, gọi lại OcrEngines.load() để lấy engine thật.
- */
-object OcrInstaller {
-    fun install(context: Context, onResult: (Boolean, String?) -> Unit) {
-        try {
-            val manager = com.google.android.play.core.splitinstall.SplitInstallManagerFactory
-                .create(context.applicationContext)
-            if ("feature_ocr" in manager.installedModules) {
-                onResult(true, null)
-                return
-            }
-            val request = com.google.android.play.core.splitinstall.SplitInstallRequest
-                .newBuilder().addModule("feature_ocr").build()
-            manager.startInstall(request)
-                .addOnSuccessListener { onResult(true, null) }
-                .addOnFailureListener { e ->
-                    onResult(false, e.message ?: "Không tải được module OCR.")
-                }
-        } catch (e: Exception) {
-            onResult(false, "Không tải được module OCR: ${e.message}")
         }
     }
 }

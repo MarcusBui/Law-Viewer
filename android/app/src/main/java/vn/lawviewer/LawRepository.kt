@@ -190,7 +190,7 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
 
     /**
      * OCR file scan đã import trước đó (ScanDetected): OCR từng trang bằng engine
-     * đã cài (MlKitOcrEngine), gộp text, parse đề mục rồi cập nhật lại doc/nodes.
+     * đã có (PlayServicesOcrEngine), gộp text, parse đề mục rồi cập nhật lại doc/nodes.
      * Chỉ gọi khi OcrEngines.load().isAvailable == true; nếu chưa thì throw
      * OcrNotAvailableException để UI hỏi user bật module OCR.
      * TODO: với luật scan dài, OCR theo trang đang xem (lazy) thay vì OCR hết

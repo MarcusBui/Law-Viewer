@@ -16,12 +16,9 @@ android {
         versionName = "1.0.0"
     }
 
-    // TẠM TẮT để chẩn đoán crash lúc mở (xem settings.gradle.kts):
-    // module OCR là dynamic feature on-demand — đây là điểm khác biệt duy nhất
-    // về "cốt" so với Tủ văn bản (không có dynamic feature). Nếu tắt nó mà app
-    // mở được thì đúng nó là nguyên nhân, sẽ tính lại cách đóng gói OCR
-    // (vd: gộp thẳng vào APK hoặc fusing=true) thay vì dynamic feature.
-    // dynamicFeatures += ":feature_ocr"
+    // KHÔNG còn dynamic feature: :feature_ocr + Play Core từng gây crash lúc mở
+    // khi cài APK lẻ (đã xác nhận ở commit bad48f35). OCR giờ là ML Kit unbundled
+    // qua Play Services, nằm ngay trong module này (xem PlayServicesOcrEngine.kt).
 
     signingConfigs {
         create("release") {
@@ -89,16 +86,16 @@ dependencies {
     // KHÔNG dùng PdfRenderer để trích text — PdfRenderer chỉ render bitmap, không
     // trích được text layer. Xem PdfText.kt.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
-    // Tải dynamic feature :feature_ocr qua Play (SplitInstall). Thư viện nhỏ, chỉ
-    // để gọi API tải module — KHÔNG chứa model OCR, không nặng như ML Kit.
-    implementation("com.google.android.play:core:1.10.3")
-    // Cần cho manifest gộp của dynamic-feature :feature_ocr: ML Kit khai báo
-    // meta-data com.google.android.gms.version = @integer/google_play_services_version,
-    // nhưng dependency implementation của module feature KHÔNG hiện ra ở bước link
-    // resource của module base (lỗi AAPT trên CI dù feature_ocr đã có basement).
-    // Basement chỉ là code Java/Kotlin, không có .so nên APK base vẫn nhẹ.
-    implementation("com.google.android.gms:play-services-basement:18.5.0")
-    // KHÔNG có ML Kit ở module app — OCR nằm ở :feature_ocr, chỉ tải khi cần.
+    // OCR bằng ML Kit bản "unbundled" qua Google Play Services
+    // (xem PlayServicesOcrEngine.kt). Artifact chỉ ~52 KB thin client, KHÔNG
+    // chứa .so/model nên APK vẫn nhẹ; model OCR do Play Services tải về lần đầu
+    // khi OCR (cần mạng lần đó), các lần sau chạy offline.
+    // Bản cũ dùng ML Kit bundled trong dynamic feature :feature_ocr + Play Core
+    // (SplitInstall) đã gây crash lúc mở app khi cài APK lẻ — bỏ hẳn, xem
+    // OcrEngine.kt. Không còn Play Core, không còn dynamic feature.
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.2")
+    // play-services-basement đi kèm transitively qua ML Kit unbundled (18.9.0),
+    // không cần khai riêng nữa.
     // KHÔNG có Apache POI, KHÔNG có thư viện license/khóa kích hoạt.
     testImplementation("junit:junit:4.13.2")
     testImplementation("androidx.room:room-testing:2.6.1")

@@ -77,7 +77,7 @@ fun AppRoot(vm: LawViewModel) {
                 TextButton(
                     onClick = { vm.enableOcrForScan(context) },
                     enabled = !ocrInstalling,
-                ) { Text(if (ocrInstalling) "Đang tải OCR..." else "Bật OCR") }
+                ) { Text(if (ocrInstalling) "Đang OCR..." else "Bật OCR") }
             },
             dismissButton = {
                 TextButton(onClick = { vm.dismissScanDialog() }) { Text("Để sau") }

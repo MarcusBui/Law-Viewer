@@ -18,22 +18,19 @@ Xem luật PDF / DOCX với cây đề mục Phần / Chương / Mục / Điều
   dùng trước khi fallback sang regex. Header/footer chạy trang bị loại trước
   khi parse. OCR chỉ là fallback cho file scan, không dùng để đọc luật có chữ.
 
-## 2 chế độ: mặc định nhẹ, bản có OCR nặng hơn
+## OCR: ML Kit qua Play Services (không dynamic feature)
 
-| Chế độ | Có gì | Khi nào dùng |
-|---|---|---|
-| Mặc định (APK base, module `:app`) | Trích text PDF/DOCX có chữ, parser đề mục, viewer 2 cột, tìm không dấu. KHÔNG có ML Kit. | Luật PDF/DOCX có chữ sẵn — đa số luật tải từ Cổng thông tin điện tử. |
-| Có OCR (module `:feature_ocr`, dynamic feature on-demand) | Thêm ML Kit text-recognition 16.0.0 + `MlKitOcrEngine` (render trang → bitmap 2000px → xám/tăng tương phản → ML Kit Latin, chạy offline). | Chỉ khi mở file scan (PDF ảnh, trích text được < 20 ký tự chữ). |
+Bản đầu dùng ML Kit "bundled" trong dynamic feature `:feature_ocr` + Play Core
+(SplitInstall) — gây crash lúc mở app khi cài APK lẻ (không qua Play), đã bỏ hẳn
+ở commit bad48f35. Bản này dùng ML Kit "unbundled" qua Google Play Services
+(`play-services-mlkit-text-recognition:19.0.2`, xem `PlayServicesOcrEngine.kt`):
+artifact chỉ ~52 KB thin client, APK vẫn nhẹ; model OCR do Play Services tải về
+lần đầu khi OCR (cần mạng lần đó), các lần sau chạy offline trên máy.
 
 Cách bật OCR: mở file scan → app báo rõ "File này là bản scan" → bấm "Bật OCR" →
-app tải module `:feature_ocr` qua Play App Bundle (SplitInstall, xem
-`OcrEngine.kt` / `OcrInstaller`) rồi OCR từng trang. Chưa cài module thì mọi lần
-gọi OCR đều báo `OcrNotAvailableException` rõ ràng, không lặng lẽ trả text rỗng.
-
-**Chạy thử module OCR ở local:** dynamic feature không tải được khi cài bằng file
-APK thường. Dùng Android App Bundle + bundletool:
-`bundletool build-apks --bundle=app-release.aab --output=app.apks --local-testing`
-rồi `bundletool install-apks --apks=app.apks`. Hoặc cài qua Play Internal Sharing.
+app OCR từng trang (render trang → bitmap 2000px → xám/tăng tương phản → ML Kit
+Latin). Máy không có Google Play Services thì mọi lần gọi OCR đều báo
+`OcrNotAvailableException` rõ ràng, không lặng lẽ trả text rỗng.
 
 ## "Nhờ Muse đọc hộ" — share thủ công qua chat, KHÔNG phải API tự động
 
@@ -77,7 +74,7 @@ android/
       HomeScreen.kt             # Danh sách luật (paging + tìm không dấu)
       ViewerScreen.kt           # Viewer 2 cột (>=840dp) / đề mục trên + nội dung dưới
                                 # + nút "Nhờ Muse đọc hộ" / "Nhập kết quả từ Muse"
-      LawViewModel.kt           # Paging, import, viewer, OCR install, Muse help
+      LawViewModel.kt           # Paging, import, viewer, OCR, Muse help
       LawRepository.kt          # Import PDF/DOCX/TXT, cache outline, applyPastedPageText
       LawDatabase.kt            # Room: laws + law_nodes
       LawNode.kt / OutlineParser.kt   # Lõi: cây đề mục, giống hệt logic bản Windows
@@ -85,14 +82,12 @@ android/
       PdfText.kt                # PDF: PdfBox trích text theo trang + bookmark outline
       PdfPageImage.kt           # Render 1 trang PDF ra PNG (cho Muse đọc hộ)
       MuseHelp.kt               # Prompt + share intent + cảnh báo riêng tư 1 lần
-      OcrEngine.kt              # Interface OCR + NoOcrEngine + OcrInstaller (SplitInstall)
+      OcrEngine.kt              # Interface OCR + NoOcrEngine + OcrEngines.load()
+      PlayServicesOcrEngine.kt  # ML Kit unbundled qua Play Services (xem mục OCR trên)
       Model.kt                  # foldVi, LawDoc, ngày tháng (tái dùng từ TuVanBan)
       Theme.kt
     src/test/java/vn/lawviewer/
       OutlineParserTest.kt      # Test vàng BLHS: 1 Phần, 1 Chương, 3 Điều
-  feature_ocr/                  # Dynamic feature on-demand (chỉ tải khi cần OCR)
-    build.gradle.kts            # ML Kit text-recognition 16.0.0 — CHỈ ở đây
-    src/main/java/vn/lawviewer/ocr/MlKitOcrEngine.kt
 ```
 
 ## Build / test
@@ -100,8 +95,8 @@ android/
 ```bash
 cd android
 ./gradlew testDebugUnitTest   # chạy OutlineParserTest (không cần máy/emulator)
-./gradlew assembleDebug       # APK base (không OCR)
-./gradlew bundleRelease       # AAB gồm base + feature_ocr on-demand
+./gradlew assembleDebug       # APK (đã gồm OCR qua Play Services, vẫn nhẹ)
+./gradlew bundleRelease       # AAB
 ```
 
 Ký release: dùng chung keystore với Tủ văn bản / QLHS qua biến môi trường
