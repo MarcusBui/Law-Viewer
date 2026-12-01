@@ -23,6 +23,12 @@ import androidx.compose.material3.MaterialTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Bắt mọi lỗi crash chưa xử lý (kể cả lỗi lúc vẽ Compose / mở Room /
+        // init PdfBox): ghi log ra files/crash-last.txt rồi mở CrashActivity
+        // ở process riêng để user thấy + sao chép đúng lỗi. Không có cái này
+        // thì chỉ thấy thông báo chung "Ứng dụng có lỗi" và phải đoán mò.
+        // CrashActivity chạy process :crash nên không cài lại handler ở đó.
+        installCrashHandler(applicationContext)
         setContent {
             LawViewerTheme {
                 val context = LocalContext.current

@@ -21,6 +21,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Màn hình hiện lỗi crash (CrashActivity.kt): chạy process riêng
+             :crash, không dùng Compose/Room, để app chính có chết thì màn
+             hình này vẫn hiện được nội dung lỗi cho user sao chép. -->
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false"
+            android:process=":crash"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
         <!-- Chỉ để share ảnh 1 trang cho tính năng "Nhờ Muse đọc hộ" (MuseHelp.kt).
              FileProvider chỉ expose thư mục cache/muse-help, không expose cả files/. -->
         <provider
