@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Không cần quyền đọc bộ nhớ: file được chọn qua Storage Access Framework
          (ACTION_OPEN_DOCUMENT), app chỉ giữ quyền truy cập URI đã cấp. -->
@@ -21,6 +22,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- TẮT androidx.startup InitializationProvider (do Compose UI kéo theo
+             profileinstaller): nó chạy TRƯỚC cả Application.onCreate để cài
+             baseline profile — app mình không kèm baseline profile nên nó
+             không làm gì có ích, mà nếu nó crash thì app chết ngay lúc mở,
+             trước cả lúc handler bắt lỗi kịp cài. Tắt đi không mất tính năng gì. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            tools:node="remove" />
 
         <!-- Màn hình hiện lỗi crash (CrashActivity.kt): chạy process riêng
              :crash, không dùng Compose/Room, để app chính có chết thì màn
