@@ -19,6 +19,10 @@ open = "5"
 pdfium-render = { version = "0.8", optional = true }
 png = { version = "0.17", optional = true }
 
+[build-dependencies]
+# winres để riêng (không gắn cfg(windows)): build.rs kiểm tra TARGET lúc chạy
+winres = "0.1"
+
 [features]
 # Mặc định: chỉ đọc PDF/DOCX có lớp chữ, exe nhẹ (~7 MB), không OCR.
 default = []
