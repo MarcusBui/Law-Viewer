@@ -1,0 +1,81 @@
+package vn.lawviewer
+
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.compose.material3.MaterialTheme
+
+/**
+ * Law Viewer — mở tự do, KHÔNG có màn hình kích hoạt / license như Tủ văn bản.
+ * User đã chốt: Law Viewer không cần khóa (giống PB434 mở tự do).
+ */
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            LawViewerTheme {
+                val context = LocalContext.current
+                val repo = androidx.compose.runtime.remember {
+                    LawRepository(context, LawDatabase.get(context))
+                }
+                val vm: LawViewModel = viewModel(factory = LawViewModelFactory(repo))
+                Surface(color = MaterialTheme.colorScheme.background) { AppRoot(vm) }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppRoot(vm: LawViewModel) {
+    val context = LocalContext.current
+    val screen by vm.screen.collectAsState()
+    val toast by vm.toast.collectAsState()
+    val scan by vm.scanDetected.collectAsState()
+    val ocrInstalling by vm.ocrInstalling.collectAsState()
+
+    LaunchedEffect(toast) {
+        toast?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            vm.clearToast()
+        }
+    }
+
+    when (screen) {
+        LawScreen.Home -> HomeScreen(vm)
+        LawScreen.Viewer -> ViewerScreen(vm)
+    }
+
+    // File scan vừa import: hỏi user có bật module OCR không (xem OcrEngine.kt).
+    scan?.let { s ->
+        AlertDialog(
+            onDismissRequest = { vm.dismissScanDialog() },
+            title = { Text("File này là bản scan") },
+            text = {
+                Text(
+                    "Trích text được quá ít chữ (${s.pageCount} trang), có thể là file scan. " +
+                        "Bật module OCR (tải thêm, không có sẵn trong bản nhẹ) để đọc file này?",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { vm.enableOcrForScan(context) },
+                    enabled = !ocrInstalling,
+                ) { Text(if (ocrInstalling) "Đang tải OCR..." else "Bật OCR") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissScanDialog() }) { Text("Để sau") }
+            },
+        )
+    }
+}

@@ -1,0 +1,35 @@
+[package]
+name = "law-viewer"
+version = "0.1.0"
+edition = "2021"
+description = "Law Viewer — xem văn bản luật PDF/DOCX có cây đề mục Phần/Chương/Điều (Windows, nhẹ, offline)"
+license = "MIT"
+
+[dependencies]
+eframe = "=0.29.1"
+egui = "=0.29.1"
+pdf-extract = "0.7"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+regex = "1"
+unicode-normalization = "0.1"
+rfd = "0.15"
+open = "5"
+# Chỉ có khi bật feature `ocr` (xem dưới). Mặc định KHÔNG link pdfium-render
+# / png, không kèm pdfium.dll / Tesseract trong bộ cài.
+pdfium-render = { version = "0.8", optional = true }
+png = { version = "0.17", optional = true }
+
+[features]
+# Mặc định: chỉ đọc PDF/DOCX có lớp chữ, exe nhẹ (~7 MB), không OCR.
+default = []
+# Bản OCR: giữ code OCR từ TuVanBan-PC (pdfium render 4 trang đầu/cuối +
+# Tesseract PSM 6 rồi fallback PSM 3) + trait OcrEngine để sau này thay
+# bằng WinRT OCR có sẵn của Windows. Bật bằng: cargo build --release --features ocr
+# Kèm theo png để xuất trang PDF ra PNG cho tính năng "Nhờ Muse đọc hộ".
+ocr = ["dep:pdfium-render", "dep:png"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

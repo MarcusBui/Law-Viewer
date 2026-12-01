@@ -1,0 +1,276 @@
+package vn.lawviewer
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * Màn hình xem luật, giống ảnh mẫu user gửi:
+ * - Trái: cây đề mục Phần / Chương / Mục / Điều (bấm → nhảy tới Điều).
+ * - Phải: nội dung theo Điều.
+ * - Tablet / màn rộng (>= 840dp): 2 cột thật. Điện thoại: đề mục ở trên (thu gọn
+ *   được), nội dung ở dưới — cùng 1 code, không làm 2 màn hình riêng.
+ * - Tìm trong luật: ô tìm không dấu (foldVi) lọc cây đề mục; bấm kết quả thì
+ *   nhảy tới Điều đó.
+ * - "Nhờ Muse đọc hộ" + "Nhập kết quả từ Muse": chỉ hiện khi Điều đang xem
+ *   trích text được ít ký tự (file scan khó) — xem LawViewModel.sectionNeedsMuseHelp.
+ */
+@Composable
+fun ViewerScreen(vm: LawViewModel) {
+    val context = LocalContext.current
+    val doc by vm.currentDoc.collectAsState()
+    val nodes by vm.nodes.collectAsState()
+    val sections by vm.sections.collectAsState()
+    val selected by vm.selectedNodeIndex.collectAsState()
+    val viewerQuery by vm.viewerQuery.collectAsState()
+    val showPrivacy by vm.showPrivacyDialog.collectAsState()
+    val pendingPage by vm.pendingMusePage.collectAsState()
+    val museBusy by vm.museHelpBusy.collectAsState()
+    val showPaste by vm.showPasteDialog.collectAsState()
+
+    val contentState = rememberLazyListState()
+    // Nhảy tới Điều khi bấm cây đề mục.
+    LaunchedEffect(selected) {
+        selected?.let { contentState.scrollToItem(it.coerceIn(0, (sections.size - 1).coerceAtLeast(0))) }
+    }
+
+    val d = doc ?: return
+    val filteredNodes = remember(nodes, viewerQuery) {
+        if (viewerQuery.isBlank()) nodes
+        else {
+            val kw = foldVi(viewerQuery.trim())
+            nodes.filter { foldVi(it.displayTitle).contains(kw) }
+        }
+    }
+    // Điều đang chọn (mặc định Điều đầu tiên) — dùng cho nút Muse đọc hộ.
+    val currentSection = selected ?: 0
+    val needsHelp = vm.sectionNeedsMuseHelp(currentSection)
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 840.dp
+        Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+            Text(d.title.ifEmpty { d.fileName ?: "Luật" }, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(
+                listOf(d.code, formatDate(d.date), d.issuer).filter { it.isNotEmpty() }.joinToString(" • "),
+                fontSize = 13.sp, color = Muted,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = viewerQuery,
+                onValueChange = { vm.setViewerQuery(it) },
+                label = { Text("Tìm trong luật (gõ không dấu cũng được)") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+            )
+            // Hàng nút Muse: chỉ hiện khi Điều đang xem khó đọc (scan).
+            if (needsHelp) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { vm.onMuseHelpClicked(context, currentSection) },
+                        enabled = !museBusy,
+                    ) { Text(if (museBusy) "Đang chụp trang..." else "Nhờ Muse đọc hộ") }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(onClick = { vm.openPasteImport(currentSection) }) {
+                        Text("Nhập kết quả từ Muse")
+                    }
+                }
+                Text(
+                    "Trang/Điều này trích text được ít chữ (file scan). Nhờ Muse đọc hộ " +
+                        "chỉ gửi đúng 1 trang đang xem, không gửi cả file.",
+                    fontSize = 12.sp, color = Muted,
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            if (wide) {
+                Row(modifier = Modifier.weight(1f)) {
+                    OutlineList(
+                        nodes = filteredNodes,
+                        allNodes = nodes,
+                        selected = selected,
+                        onSelect = { vm.selectNode(nodes.indexOf(it)) },
+                        modifier = Modifier.width(320.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    ContentList(sections = sections, state = contentState, modifier = Modifier.weight(1f))
+                }
+            } else {
+                var outlineExpanded by remember { mutableStateOf(true) }
+                TextButton(onClick = { outlineExpanded = !outlineExpanded }) {
+                    Text(if (outlineExpanded) "Ẩn đề mục ▲" else "Hiện đề mục ▼ (${nodes.size} mục)")
+                }
+                if (outlineExpanded) {
+                    OutlineList(
+                        nodes = filteredNodes,
+                        allNodes = nodes,
+                        selected = selected,
+                        onSelect = { vm.selectNode(nodes.indexOf(it)) },
+                        modifier = Modifier.fillMaxWidth().height(220.dp),
+                    )
+                }
+                ContentList(sections = sections, state = contentState, modifier = Modifier.weight(1f))
+            }
+            Row {
+                TextButton(onClick = { vm.backHome() }) { Text("← Về danh sách") }
+            }
+        }
+    }
+
+    // ---- Cảnh báo riêng tư (hiện 1 lần, user xác nhận mới share) ----
+    if (showPrivacy) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissPrivacyDialog() },
+            title = { Text("Gửi trang này cho Muse đọc hộ?") },
+            text = {
+                Text(
+                    "Chỉ gửi đúng trang ${pendingPage ?: "?"} đang xem (ảnh PNG), " +
+                        "không gửi cả file luật.\n\n" +
+                        "Ảnh sẽ đi qua app chat mà bạn chọn (cần mạng). " +
+                        "Đừng dùng tính năng này cho trang có thông tin nhạy cảm.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = { vm.confirmPrivacyAndShare(context) }) {
+                    Text("Tôi hiểu, chia sẻ trang này")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissPrivacyDialog() }) { Text("Hủy") }
+            },
+        )
+    }
+
+    // ---- Nhập kết quả từ Muse: paste → preview cây → Lưu mới ghi ----
+    if (showPaste) {
+        PasteResultDialog(vm)
+    }
+}
+
+@Composable
+private fun OutlineList(
+    nodes: List<LawNode>,
+    allNodes: List<LawNode>,
+    selected: Int?,
+    onSelect: (LawNode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(modifier = modifier.background(Color.White)) {
+        itemsIndexed(nodes) { _, node ->
+            val index = allNodes.indexOf(node)
+            val indent = when (node.level) {
+                1 -> 0.dp
+                2 -> 12.dp
+                3 -> 24.dp
+                else -> 36.dp
+            }
+            Text(
+                text = node.displayTitle,
+                fontSize = if (node.level <= 2) 15.sp else 14.sp,
+                fontWeight = if (node.level <= 2) FontWeight.Bold else FontWeight.Normal,
+                color = if (index == selected) Brand else Ink,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelect(node) }
+                    .background(if (index == selected) BrandSoft else Color.Transparent)
+                    .padding(start = indent, top = 6.dp, bottom = 6.dp, end = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContentList(
+    sections: List<LawSection>,
+    state: androidx.compose.foundation.lazy.LazyListState,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(state = state, modifier = modifier.background(Color.White).padding(12.dp)) {
+        itemsIndexed(sections) { _, section ->
+            Text(section.node.displayTitle, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(section.body, fontSize = 15.sp, lineHeight = 22.sp)
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+        if (sections.isEmpty()) {
+            item { Text("Luật này chưa có nội dung trích được (file scan).", color = Muted) }
+        }
+    }
+}
+
+/** Hộp paste kết quả Muse: paste → preview cây Điều → bấm Lưu mới ghi vào Room. */
+@Composable
+private fun PasteResultDialog(vm: LawViewModel) {
+    val pasted by vm.pastedText.collectAsState()
+    val preview by vm.pastedPreview.collectAsState()
+    AlertDialog(
+        onDismissRequest = { vm.dismissPasteDialog() },
+        title = { Text("Nhập kết quả từ Muse") },
+        text = {
+            Column {
+                Text(
+                    "Paste text Muse trả về vào ô dưới. App parse lại cây đề mục " +
+                        "để bạn xem trước — chỉ khi bạn bấm Lưu thì mới ghi vào máy.",
+                    fontSize = 13.sp, color = Muted,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = pasted,
+                    onValueChange = { vm.updatePastedText(it) },
+                    label = { Text("Paste text ở đây") },
+                    modifier = Modifier.fillMaxWidth().height(180.dp),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                if (pasted.isNotBlank() && preview.isEmpty()) {
+                    Text("Không parse được đề mục nào từ text này — kiểm tra lại định dạng Điều.", color = Danger)
+                }
+                if (preview.isNotEmpty()) {
+                    Text("Preview: ${preview.size} mục", fontWeight = FontWeight.Bold)
+                    LazyColumn(modifier = Modifier.height(160.dp)) {
+                        itemsIndexed(preview) { _, n ->
+                            Text(n.displayTitle, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { vm.savePasted() },
+                enabled = pasted.isNotBlank() && preview.isNotEmpty(),
+            ) { Text("Lưu") }
+        },
+        dismissButton = {
+            TextButton(onClick = { vm.dismissPasteDialog() }) { Text("Hủy (không ghi gì)") }
+        },
+    )
+}

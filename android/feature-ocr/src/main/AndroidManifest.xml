@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:dist="http://schemas.android.com/apk/distribution">
+
+    <!-- Dynamic feature on-demand: chỉ tải khi user bật OCR cho file scan.
+         dist:fusing include=false = không gộp vào APK cài từ file APK thường. -->
+    <dist:module
+        dist:instant="false"
+        dist:onDemand="true"
+        dist:title="@string/feature_ocr_title">
+        <dist:fusing dist:include="false" />
+    </dist:module>
+
+    <application />
+</manifest>
