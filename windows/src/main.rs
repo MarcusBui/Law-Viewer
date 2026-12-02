@@ -10,6 +10,7 @@
 
 mod app;
 mod extract;
+mod gemini;
 mod model;
 mod muse_assist;
 mod outline;

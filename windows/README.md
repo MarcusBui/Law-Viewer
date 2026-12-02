@@ -48,6 +48,26 @@ cargo build --release
    phải thanh top — lưu theo máy (`%APPDATA%\LawViewer\settings.txt`).
 6. Thanh trạng thái dưới cho biết đang ở Điều mấy / tổng số Điều + OCR bật/tắt.
 
+## Hỏi Gemini (như bản Android)
+
+Nút **“✦ Hỏi Gemini”** luôn hiện khi đã mở file PDF: bấm là app tự gửi
+ảnh 1 trang PDF đang xem tới API Gemini và tự lấy kết quả về — không cần
+share qua chat rồi paste lại như luồng “Nhờ Muse đọc hộ”.
+
+- Nhập số trang theo file PDF gốc (ô “Trang:” cạnh nút) — app chưa map
+  Điều→số trang.
+- Key API Gemini nhập 1 lần trong app, lưu trên máy
+  (`%APPDATA%\LawViewer\settings.txt`, dòng `gemini_api_key=`), chỉ gửi
+  tới API của Google. Lấy key miễn phí tại Google AI Studio
+  (aistudio.google.com → Get API key). Bấm “Đổi key” để nhập key khác.
+- Model chính `gemini-3.8-flash`, dự phòng `gemini-3.5-flash-lite` khi
+  quá tải/chậm (tự thử lại tối đa 2 lần/model, như bản Android).
+- Xem kết quả + preview cây Điều trong dialog, bấm **“Lưu vào luật”**
+  mới ghi (chỉ thay mục đang xem), “Hủy” thì không ghi gì.
+- Cần mạng. Chỉ gửi được file PDF (DOCX/TXT thì copy text rồi gửi cho
+  Muse). Xuất ảnh trang cần bản OCR (pdfium render) — bản nhẹ thì nút
+  sẽ báo rõ.
+
 ## Nhờ Muse đọc hộ (luồng thủ công qua chat — KHÔNG phải API tự động)
 
 Không có SDK nhúng chính thức của Muse, nên app **không tự gửi gì đi

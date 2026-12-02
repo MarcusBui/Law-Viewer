@@ -206,9 +206,10 @@ fn settings_path() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".config").join("law-viewer").join("settings.txt"))
 }
 
-fn load_settings() -> (Theme, f32) {
+fn load_settings() -> (Theme, f32, String) {
     let mut theme = Theme::Light;
     let mut font_size = FONT_DEFAULT;
+    let mut gemini_key = String::new();
     if let Some(path) = settings_path() {
         if let Ok(text) = fs::read_to_string(&path) {
             for line in text.lines() {
@@ -225,15 +226,18 @@ fn load_settings() -> (Theme, f32) {
                             }
                         }
                     }
+                    // Key API Gemini của user — lưu trên máy này như Android
+                    // lưu SharedPreferences, app chỉ gửi tới API của Google.
+                    "gemini_api_key" => gemini_key = v.trim().to_string(),
                     _ => {}
                 }
             }
         }
     }
-    (theme, font_size)
+    (theme, font_size, gemini_key)
 }
 
-fn save_settings(theme: Theme, font_size: f32) {
+fn save_settings(theme: Theme, font_size: f32, gemini_key: &str) {
     let Some(path) = settings_path() else {
         return;
     };
@@ -242,7 +246,12 @@ fn save_settings(theme: Theme, font_size: f32) {
     }
     let _ = fs::write(
         &path,
-        format!("theme={}\nfont_size={}\n", theme.name().to_lowercase(), font_size),
+        format!(
+            "theme={}\nfont_size={}\ngemini_api_key={}\n",
+            theme.name().to_lowercase(),
+            font_size,
+            gemini_key.trim()
+        ),
     );
 }
 
@@ -325,6 +334,27 @@ pub struct LawViewerApp {
     applied_font_size: f32,
     /// Logo app (icon 256px) để hiện ở top bar + màn hình trống.
     logo: Option<egui::TextureHandle>,
+    // --- "Hỏi Gemini" (như bản Android, xem `gemini.rs`) ---
+    /// Số trang PDF (1-based) để gửi Gemini — nhập theo file PDF gốc.
+    gemini_page_no: usize,
+    /// Key API Gemini của user (lưu trên máy, xem `settings_path`).
+    gemini_key: String,
+    /// Đang chờ Gemini trả kết quả (luồng riêng).
+    gemini_busy: bool,
+    /// Đang hiện dialog nhập key Gemini.
+    gemini_show_key_dialog: bool,
+    /// Ô nhập key trong dialog (chưa lưu).
+    gemini_key_draft: String,
+    /// Đang hiện dialog kết quả Gemini.
+    gemini_show_result: bool,
+    /// Text Gemini trả về (chỉ xem, không ghi cho tới khi bấm Lưu).
+    gemini_result_text: String,
+    /// Trang PDF của kết quả đang xem.
+    gemini_result_page: usize,
+    /// Preview kết quả Gemini: (dòng, node) — chưa ghi vào cache.
+    gemini_preview: Option<(Vec<String>, Vec<LawNode>)>,
+    /// Kênh nhận kết quả từ thread gọi Gemini (poll mỗi frame).
+    gemini_rx: Option<std::sync::mpsc::Receiver<crate::gemini::GeminiOutcome>>,
 }
 
 impl Default for LawViewerApp {
@@ -355,6 +385,16 @@ impl Default for LawViewerApp {
             applied_theme: Theme::Light,
             applied_font_size: 0.0,
             logo: None,
+            gemini_page_no: 1,
+            gemini_key: String::new(),
+            gemini_busy: false,
+            gemini_show_key_dialog: false,
+            gemini_key_draft: String::new(),
+            gemini_show_result: false,
+            gemini_result_text: String::new(),
+            gemini_result_page: 1,
+            gemini_preview: None,
+            gemini_rx: None,
         }
     }
 }
@@ -362,7 +402,7 @@ impl Default for LawViewerApp {
 impl LawViewerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_fonts(&cc.egui_ctx);
-        let (theme, font_size) = load_settings();
+        let (theme, font_size, gemini_key) = load_settings();
         let logo = cc.egui_ctx.load_texture(
             "law-viewer-logo",
             egui::ColorImage::from_rgba_unmultiplied(
@@ -377,6 +417,7 @@ impl LawViewerApp {
             applied_theme: theme,
             applied_font_size: font_size,
             logo: Some(logo),
+            gemini_key,
             ..Self::default()
         };
         cc.egui_ctx.set_visuals(visuals_for(theme));
@@ -389,7 +430,7 @@ impl LawViewerApp {
     fn set_theme(&mut self, theme: Theme) {
         if self.theme != theme {
             self.theme = theme;
-            save_settings(self.theme, self.font_size);
+            save_settings(self.theme, self.font_size, &self.gemini_key);
         }
     }
 
@@ -397,7 +438,7 @@ impl LawViewerApp {
         let clamped = font_size.clamp(FONT_MIN, FONT_MAX);
         if (self.font_size - clamped).abs() > f32::EPSILON {
             self.font_size = clamped;
-            save_settings(self.theme, self.font_size);
+            save_settings(self.theme, self.font_size, &self.gemini_key);
         }
     }
 
@@ -504,6 +545,96 @@ impl LawViewerApp {
             .pick_file()
         {
             self.open_file(path);
+        }
+    }
+
+    // ---------------------------------------------------------------
+    // "Hỏi Gemini" — như bản Android (xem `gemini.rs`): bấm nút là app
+    // tự gửi ảnh 1 trang PDF tới API Gemini và tự lấy kết quả về.
+    // ---------------------------------------------------------------
+
+    /// Bấm nút "Hỏi Gemini": kiểm tra file/key, render trang ra PNG rồi
+    /// gọi API trên thread riêng (không đóng băng UI). Kết quả về qua
+    /// `gemini_rx`, `update()` poll mỗi frame.
+    fn on_gemini_clicked(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.file_path.clone() else {
+            self.status = "Chưa mở file nào.".into();
+            return;
+        };
+        if !path.extension().map(|e| e.eq_ignore_ascii_case("pdf")).unwrap_or(false) {
+            self.status = "Hỏi Gemini chỉ gửi được file PDF — DOCX/TXT thì copy text rồi gửi cho Muse.".into();
+            return;
+        }
+        if self.gemini_key.trim().is_empty() {
+            self.gemini_key_draft = String::new();
+            self.gemini_show_key_dialog = true;
+            return;
+        }
+        if self.gemini_busy {
+            return;
+        }
+        // Render trang ra PNG (cần feature ocr + pdfium.dll).
+        let page_no = self.gemini_page_no.max(1);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join("LawViewer").join(format!("gemini-{stamp}"));
+        if let Err(e) = fs::create_dir_all(&dir) {
+            self.status = format!("Không tạo được thư mục tạm: {e}");
+            return;
+        }
+        let png_path = dir.join(format!("trang-{page_no}.png"));
+        if let Err(e) = render_page_png(&path, page_no - 1, &png_path) {
+            self.status = e;
+            return;
+        }
+        let png_bytes = match fs::read(&png_path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status = format!("Không đọc được file PNG vừa xuất: {e}");
+                return;
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<crate::gemini::GeminiOutcome>();
+        self.gemini_rx = Some(rx);
+        self.gemini_busy = true;
+        self.status = format!("Đang hỏi Gemini (trang {page_no})…");
+        let key = self.gemini_key.clone();
+        let title = self.file_name.clone().unwrap_or_default();
+        // Context phải clone thành owned mới đưa được vào thread (`'static`).
+        let ctx_owned = egui::Context::clone(ctx);
+        std::thread::spawn(move || {
+            let outcome = match crate::gemini::ask_gemini(&key, &png_bytes, &title, page_no) {
+                Ok(text) => crate::gemini::GeminiOutcome::Done(text),
+                Err(msg) => crate::gemini::GeminiOutcome::Failed(msg),
+            };
+            let _ = tx.send(outcome);
+            ctx_owned.request_repaint();
+        });
+    }
+
+    /// Lưu kết quả Gemini vào cache (chỉ khi user xem preview rồi bấm Lưu).
+    fn save_gemini_result(&mut self) {
+        if let Some((new_lines, new_nodes)) = self.gemini_preview.take() {
+            let sel = apply_imported(
+                &mut self.lines,
+                &mut self.outline,
+                self.selected,
+                new_lines,
+                new_nodes,
+            );
+            self.selected = sel;
+            self.gemini_result_text.clear();
+            self.gemini_show_result = false;
+            self.status = format!(
+                "{} — {} đề mục ({} Điều), {} dòng. (đã nhập từ Gemini, trang {})",
+                self.file_name.as_deref().unwrap_or(""),
+                self.outline.len(),
+                self.outline.iter().filter(|n| n.level == OutlineLevel::Dieu).count(),
+                self.lines.len(),
+                self.gemini_result_page
+            );
         }
     }
 
@@ -809,6 +940,32 @@ impl LawViewerApp {
                 .small()
                 .color(t.muted),
         );
+        // Hàng "Hỏi Gemini" — luôn hiện khi đã mở file (như bản Android):
+        // gửi đúng 1 trang PNG đang xem tới API Gemini, tự lấy kết quả về.
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let busy = self.gemini_busy;
+            let label = if busy { "✦ Đang hỏi Gemini…" } else { "✦ Hỏi Gemini" };
+            if ui
+                .add_enabled(
+                    !busy,
+                    egui::Button::new(egui::RichText::new(label).color(egui::Color32::WHITE)).fill(t.accent),
+                )
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.on_gemini_clicked(&ctx);
+            }
+            ui.label("Trang:");
+            ui.add(egui::DragValue::new(&mut self.gemini_page_no).range(1..=9999));
+            if ui.button("Đổi key").clicked() {
+                self.gemini_key_draft = self.gemini_key.clone();
+                self.gemini_show_key_dialog = true;
+            }
+            if busy {
+                ui.spinner();
+            }
+        });
         ui.add_space(4.0);
         ui.separator();
 
@@ -979,6 +1136,30 @@ impl eframe::App for LawViewerApp {
             self.applied_theme = self.theme;
             self.applied_font_size = self.font_size;
         }
+        // Poll kết quả Gemini từ thread riêng (không chặn UI).
+        let mut gemini_done: Option<crate::gemini::GeminiOutcome> = None;
+        if let Some(rx) = &self.gemini_rx {
+            if let Ok(outcome) = rx.try_recv() {
+                gemini_done = Some(outcome);
+            }
+        }
+        if let Some(outcome) = gemini_done {
+            self.gemini_rx = None;
+            self.gemini_busy = false;
+            match outcome {
+                crate::gemini::GeminiOutcome::Done(text) => {
+                    let preview = preview_imported(&text);
+                    self.gemini_preview = Some(preview);
+                    self.gemini_result_text = text;
+                    self.gemini_result_page = self.gemini_page_no.max(1);
+                    self.gemini_show_result = true;
+                    self.status = "Gemini đã trả kết quả — xem trước rồi bấm Lưu nếu đúng.".into();
+                }
+                crate::gemini::GeminiOutcome::Failed(msg) => {
+                    self.status = msg;
+                }
+            }
+        }
 
         let t = tokens(self.theme);
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
@@ -1111,6 +1292,83 @@ impl eframe::App for LawViewerApp {
                                     .color(egui::Color32::WHITE),
                             );
                         });
+                });
+        }
+
+        // Dialog nhập key Gemini (mở khi bấm "Hỏi Gemini" mà chưa có key,
+        // hoặc bấm "Đổi key"). Key lưu trên máy, xem `settings_path`.
+        if self.gemini_show_key_dialog {
+            egui::Window::new("Key API Gemini")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label(
+                        "Lấy key miễn phí tại Google AI Studio (aistudio.google.com → Get API key). \
+                        Key chỉ lưu trên máy này, app chỉ gửi đúng 1 trang PDF đang xem tới API của Google, cần mạng.",
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.gemini_key_draft)
+                            .password(true)
+                            .hint_text("Dán key Gemini vào đây…")
+                            .desired_width(360.0),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Lưu key rồi hỏi Gemini").clicked() {
+                            let key = self.gemini_key_draft.trim().to_string();
+                            if key.is_empty() {
+                                self.status = "Key đang trống — dán key rồi bấm lại.".into();
+                            } else {
+                                self.gemini_key = key;
+                                save_settings(self.theme, self.font_size, &self.gemini_key);
+                                self.gemini_show_key_dialog = false;
+                                self.on_gemini_clicked(ctx);
+                            }
+                        }
+                        if ui.button("Hủy").clicked() {
+                            self.gemini_show_key_dialog = false;
+                        }
+                    });
+                });
+        }
+
+        // Dialog kết quả Gemini: xem text + preview cây Điều, bấm Lưu mới ghi.
+        if self.gemini_show_result {
+            let page = self.gemini_result_page;
+            egui::Window::new(format!("Kết quả từ Gemini (trang {page})"))
+                .collapsible(false)
+                .resizable(true)
+                .default_size(egui::vec2(560.0, 420.0))
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.gemini_result_text)
+                                .interactive(false)
+                                .desired_rows(12)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if let Some((_, nodes)) = &self.gemini_preview {
+                            ui.label(format!("Preview: {} mục", nodes.len()));
+                            for n in nodes {
+                                ui.label(format!("  • {}", n.display()));
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let can_save = !self.gemini_result_text.trim().is_empty()
+                            && self
+                                .gemini_preview
+                                .as_ref()
+                                .map_or(false, |(_, n)| !n.is_empty());
+                        if ui.add_enabled(can_save, egui::Button::new("Lưu vào luật")).clicked() {
+                            self.save_gemini_result();
+                        }
+                        if ui.button("Hủy (không ghi gì)").clicked() {
+                            self.gemini_show_result = false;
+                            self.gemini_preview = None;
+                        }
+                    });
                 });
         }
     }
