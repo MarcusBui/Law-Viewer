@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<paths>
-    <!-- Ảnh 1 trang render ra để "Nhờ Muse đọc hộ" — chỉ chia sẻ file trong thư mục này. -->
-    <cache-path name="muse-help" path="muse-help/" />
-</paths>
