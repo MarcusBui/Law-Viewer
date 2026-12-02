@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,7 +32,7 @@ data class LawSection(val node: LawNode, val body: String)
  * ViewModel Law Viewer — tối giản: danh sách luật (paging) + viewer 1 luật.
  * Không có license/khóa kích hoạt, không có ActivationScreen.
  */
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class LawViewModel(private val repo: LawRepository) : ViewModel() {
     private val _screen = MutableStateFlow(LawScreen.Home)
     val screen: StateFlow<LawScreen> = _screen.asStateFlow()

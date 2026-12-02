@@ -112,4 +112,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("androidx.room:room-testing:2.6.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    // org.json thật cho unit test: org.json trong android.jar chỉ là stub
+    // (mọi hàm ném "Stub!") nên test parse JSON Gemini rớt dù code đúng.
+    testImplementation("org.json:json:20240303")
 }

@@ -20,7 +20,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -224,7 +224,7 @@ private fun ViewerScaffold(vm: LawViewModel, wide: Boolean, onOpenDrawer: () -> 
                 )
                 if (sections.isNotEmpty()) {
                     LinearProgressIndicator(
-                        progress = progress,
+                        progress = { progress },
                         modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.primary,
                         trackColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -385,7 +385,7 @@ private fun ContentList(
     ) {
         itemsIndexed(sections) { index, section ->
             if (index > 0) {
-                Divider(color = colors.divider, thickness = 1.dp)
+                HorizontalDivider(color = colors.divider, thickness = 1.dp)
                 Spacer(modifier = Modifier.height(16.dp))
             }
             // Thân văn bản: serif, cỡ chữ theo chế độ đọc (15/16/18).
