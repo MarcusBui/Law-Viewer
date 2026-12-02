@@ -25,16 +25,49 @@ jobs:
       - name: Test parser (cargo test)
         run: cargo test
 
-      - name: Check OCR feature
-        run: cargo check --features ocr
+      # Ban phat hanh kem OCR (pdfium render + Tesseract qua tesseract.exe):
+      # build --features ocr roi kem pdfium.dll tai tu bblanchon/pdfium-binaries.
+      # Tesseract thi user cai 1 lan (UB Mannheim, tick Vietnamese) — app co
+      # nut mo trang tai khi gap file scan ma chua cai.
+      - name: Build release EXE (ban OCR)
+        run: cargo build --release --features ocr
 
-      - name: Build release EXE (ban nhe, khong OCR)
-        run: cargo build --release
+      - name: Tai pdfium.dll
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz" -OutFile "pdfium.tgz"
+          tar -xzf pdfium.tgz
+          Copy-Item "bin\pdfium.dll" -Destination "target\release\pdfium.dll"
 
-      - name: Upload EXE
+      - name: Dong goi ZIP
+        shell: pwsh
+        run: |
+          @"
+          Law Viewer (Windows) — xem văn bản luật PDF/DOCX
+
+          CÁCH DÙNG:
+          1. Giải nén file ZIP này ra 1 thư mục, chạy law-viewer.exe
+             (giữ pdfium.dll cùng thư mục với file exe).
+          2. Mở file PDF/DOCX bằng nút "Mở file", kéo-thả file vào cửa sổ,
+             hoặc bấm Ctrl+O.
+
+          FILE SCAN (PDF ảnh, không có lớp chữ):
+          - App dùng Tesseract OCR (miễn phí). Cài 1 lần:
+            https://github.com/UB-Mannheim/tesseract/wiki
+            → tải bản Windows, lúc cài tick ngôn ngữ "Vietnamese".
+          - Cài xong mở lại file scan trong Law Viewer là đọc được.
+          - Trong app, khi gặp file scan cũng có nút mở thẳng trang tải này.
+
+          GHI CHÚ:
+          - Không cần cài đặt gì khác, không cần mạng (trừ lúc cài Tesseract).
+          - Chế độ đọc Sáng/Sepia/Tối + cỡ chữ lưu theo máy.
+          "@ | Out-File -Encoding utf8 "target\release\HUONG-DAN.txt"
+          Compress-Archive -Path "target\release\law-viewer.exe", "target\release\pdfium.dll", "target\release\HUONG-DAN.txt" -DestinationPath "LawViewer-Windows.zip"
+
+      - name: Upload ZIP
         uses: actions/upload-artifact@v4
         with:
           name: law-viewer-windows
-          path: windows/target/release/law-viewer.exe
+          path: windows/LawViewer-Windows.zip
           if-no-files-found: error
           retention-days: 30
