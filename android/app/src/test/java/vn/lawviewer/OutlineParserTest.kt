@@ -289,10 +289,44 @@ class OutlineParserTest {
     }
 
     @Test
-    fun formatPreambleBody_nq04Header() {
+    fun splitPreambleHeaderPair_tachDongGop2Cot() {
+        // Đầu văn bản trích gộp 2 cột thành 1 dòng — tách thành (trái, phải).
+        assertEquals(
+            "HỘI ĐỒNG THẨM PHÁN" to "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
+            splitPreambleHeaderPair("HỘI ĐỒNG THẨM PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"),
+        )
+        assertEquals(
+            "TÒA ÁN NHÂN DÂN TỐI CAO" to "Độc lập - Tự do - Hạnh phúc",
+            splitPreambleHeaderPair("TÒA ÁN NHÂN DÂN TỐI CAO Độc lập - Tự do - Hạnh phúc"),
+        )
+        assertEquals(
+            "Số: 04/2025/NQ-HĐTP" to "Hà Nội, ngày 30 tháng 9 năm 2025",
+            splitPreambleHeaderPair("Số: 04/2025/NQ-HĐTP Hà Nội, ngày 30 tháng 9 năm 2025"),
+        )
+        // Dòng đứng một mình: quốc hiệu/tiêu ngữ/ngày thì cột phải, còn lại cột trái.
+        assertEquals(
+            null to "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
+            splitPreambleHeaderPair("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"),
+        )
+        assertEquals(
+            null to "Hà Nội, ngày 30 tháng 9 năm 2025",
+            splitPreambleHeaderPair("Hà Nội, ngày 30 tháng 9 năm 2025"),
+        )
+        assertEquals(
+            "HỘI ĐỒNG THẨM PHÁN" to null,
+            splitPreambleHeaderPair("HỘI ĐỒNG THẨM PHÁN"),
+        )
+        assertEquals(
+            "Số: 04/2025/NQ-HĐTP" to null,
+            splitPreambleHeaderPair("Số: 04/2025/NQ-HĐTP"),
+        )
+    }
+
+    @Test
+    fun formatPreamble_nq04HeaderHaiCot() {
         // Nghị quyết 04/2025/NQ-HĐTP: đầu văn bản trích gộp 2 cột thành 1 dòng
-        // ("HỘI ĐỒNG THẨM PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM") — phải
-        // tách ra và căn giữa từng dòng như bản gốc.
+        // — phải xếp lại thành từng hàng 2 cột như bản gốc (trái: cơ quan +
+        // "Số:", phải: quốc hiệu + tiêu ngữ + ngày), các dòng khít nhau.
         val body = """
             HỘI ĐỒNG THẨM PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
             TÒA ÁN NHÂN DÂN TỐI CAO Độc lập - Tự do - Hạnh phúc
@@ -311,59 +345,46 @@ class OutlineParserTest {
             áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng
             trách nhiệm hình sự.
         """.trimIndent()
-        val paras = formatPreambleBody(body.lines())
-        val expected = listOf(
-            BodyParagraph("HỘI ĐỒNG THẨM PHÁN", center = true, bold = true),
-            BodyParagraph("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", center = true, bold = true),
-            BodyParagraph("TÒA ÁN NHÂN DÂN TỐI CAO", center = true, bold = true),
-            BodyParagraph("Độc lập - Tự do - Hạnh phúc", center = true, bold = true),
-            BodyParagraph("Số: 04/2025/NQ-HĐTP", center = true, bold = false),
-            BodyParagraph("Hà Nội, ngày 30 tháng 9 năm 2025", center = true, bold = false),
-            BodyParagraph("NGHỊ QUYẾT", center = true, bold = true),
-            BodyParagraph(
-                "Hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự",
-                center = true, bold = true,
+        val pre = formatPreamble(body.lines())
+        assertEquals(
+            listOf(
+                HeaderRow(HeaderCell("HỘI ĐỒNG THẨM PHÁN", true), HeaderCell("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", true)),
+                HeaderRow(HeaderCell("TÒA ÁN NHÂN DÂN TỐI CAO", true), HeaderCell("Độc lập - Tự do - Hạnh phúc", true)),
+                HeaderRow(HeaderCell("Số: 04/2025/NQ-HĐTP", false), HeaderCell("Hà Nội, ngày 30 tháng 9 năm 2025", false)),
             ),
-            BodyParagraph(
-                "Căn cứ Luật Tổ chức Tòa án nhân dân số 34/2024/QH15 đã được sửa đổi, bổ sung một số điều theo Luật số 81/2025/QH15;",
-                center = false, bold = false,
-            ),
-            BodyParagraph(
-                "Để áp dụng đúng và thống nhất quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự số 100/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 12/2017/QH14, Luật số 59/2024/QH15 và Luật số 86/2025/QH15;",
-                center = false, bold = false,
-            ),
-            BodyParagraph(
-                "Sau khi có ý kiến của Viện trưởng Viện kiểm sát nhân dân tối cao và Bộ trưởng Bộ Tư pháp;",
-                center = false, bold = false,
-            ),
-            BodyParagraph(
-                "Hội đồng Thẩm phán Tòa án nhân dân tối cao ban hành Nghị quyết hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự.",
-                center = false, bold = false,
-            ),
+            pre.headerRows,
         )
-        assertEquals(expected, paras)
-    }
-
-    @Test
-    fun formatPreambleBody_noDocType_keepsBodyOnly() {
-        // Không nhận ra loại văn bản thì không căn giữa gì cả, chỉ nối dòng.
-        val paras = formatPreambleBody(
-            listOf("Dòng đầu chưa hết", "câu nên nối lại.", "Dòng sau."),
+        assertEquals("NGHỊ QUYẾT", pre.typeLine)
+        assertEquals(
+            "Hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự",
+            pre.name,
         )
         assertEquals(
             listOf(
-                BodyParagraph("Dòng đầu chưa hết câu nên nối lại."),
-                BodyParagraph("Dòng sau."),
+                "Căn cứ Luật Tổ chức Tòa án nhân dân số 34/2024/QH15 đã được sửa đổi, bổ sung một số điều theo Luật số 81/2025/QH15;",
+                "Để áp dụng đúng và thống nhất quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự số 100/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 12/2017/QH14, Luật số 59/2024/QH15 và Luật số 86/2025/QH15;",
+                "Sau khi có ý kiến của Viện trưởng Viện kiểm sát nhân dân tối cao và Bộ trưởng Bộ Tư pháp;",
+                "Hội đồng Thẩm phán Tòa án nhân dân tối cao ban hành Nghị quyết hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự.",
             ),
-            paras,
+            pre.body,
         )
     }
 
     @Test
-    fun formatPreambleBody_blhsTypeAndNameOnOneLine() {
+    fun formatPreamble_noDocType_keepsBodyOnly() {
+        // Không nhận ra loại văn bản thì không có đầu 2 cột — chỉ nối dòng.
+        val pre = formatPreamble(
+            listOf("Dòng đầu chưa hết", "câu nên nối lại.", "Dòng sau."),
+        )
+        assertEquals(PreambleContent(emptyList(), "", "", listOf("Dòng đầu chưa hết câu nên nối lại.", "Dòng sau.")), pre)
+    }
+
+    @Test
+    fun formatPreamble_blhsTypeAndNameOnOneLine() {
         // VBHN 01/VBHN-VPQH: loại + tên văn bản chung 1 dòng "BỘ LUẬT HÌNH SỰ"
-        // — dòng đó vẫn phải căn giữa, đậm như dòng loại văn bản.
-        val paras = formatPreambleBody(
+        // — dòng đó vẫn là dòng loại văn bản. Tiêu ngữ đứng 1 mình thì thành
+        // hàng chỉ có ô phải (ô trái trống).
+        val pre = formatPreamble(
             listOf(
                 "VĂN PHÒNG QUỐC HỘI",
                 "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
@@ -375,15 +396,36 @@ class OutlineParserTest {
         )
         assertEquals(
             listOf(
-                BodyParagraph("VĂN PHÒNG QUỐC HỘI", center = true, bold = true),
-                BodyParagraph("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", center = true, bold = true),
-                BodyParagraph("Độc lập - Tự do - Hạnh phúc", center = true, bold = true),
-                BodyParagraph("Số: 01/VBHN-VPQH", center = true, bold = false),
-                BodyParagraph("Hà Nội, ngày 10 tháng 07 năm 2017", center = true, bold = false),
-                BodyParagraph("BỘ LUẬT HÌNH SỰ", center = true, bold = true),
+                HeaderRow(HeaderCell("VĂN PHÒNG QUỐC HỘI", true), HeaderCell("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", true)),
+                HeaderRow(HeaderCell("", false), HeaderCell("Độc lập - Tự do - Hạnh phúc", true)),
+                HeaderRow(HeaderCell("Số: 01/VBHN-VPQH", false), HeaderCell("Hà Nội, ngày 10 tháng 07 năm 2017", false)),
             ),
-            paras,
+            pre.headerRows,
         )
+        assertEquals("BỘ LUẬT HÌNH SỰ", pre.typeLine)
+        assertEquals("", pre.name)
+        assertEquals(emptyList<String>(), pre.body)
+    }
+
+    @Test
+    fun parseGeminiResponse_layTextTuJson() {
+        // JSON Gemini trả về: candidates[0].content.parts[].text (có thể nhiều part).
+        val json = """
+            {"candidates": [{"content": {"parts": [
+                {"text": "Điều 1. Phạm vi điều chỉnh\n"},
+                {"text": "Nội dung điều 1."}
+            ], "role": "model"}, "finishReason": "STOP"}]}
+        """.trimIndent()
+        val res = GeminiClient.parseGeminiResponse(json)
+        assertTrue(res.isSuccess)
+        assertEquals("Điều 1. Phạm vi điều chỉnh\nNội dung điều 1.", res.getOrNull())
+    }
+
+    @Test
+    fun parseGeminiResponse_khongCoCandidatesThiLoi() {
+        assertTrue(GeminiClient.parseGeminiResponse("""{"candidates": []}""").isFailure)
+        assertTrue(GeminiClient.parseGeminiResponse("""{"error": {"code": 400}}""").isFailure)
+        assertTrue(GeminiClient.parseGeminiResponse("khong phai json").isFailure)
     }
 
     @Test

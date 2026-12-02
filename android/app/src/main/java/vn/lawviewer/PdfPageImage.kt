@@ -9,15 +9,15 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Render 1 trang PDF thành ảnh PNG — chỉ dùng cho tính năng "Nhờ Muse đọc hộ".
+ * Render 1 trang PDF thành ảnh PNG — chỉ dùng cho tính năng "Hỏi Gemini".
  * PdfRenderer ở đây làm đúng vai trò của nó (render bitmap), KHÔNG dùng để trích
  * text (nó không trích được text — xem PdfText.kt).
  */
 object PdfPageImage {
     /**
      * Render trang [pageIndex] (0-based) ra file PNG trong cacheDir/muse-help/.
-     * Ảnh chỉ chứa đúng 1 trang này — tính năng Muse đọc hộ không bao giờ gửi
-     * cả file luật đi (xem MuseHelp.kt + cảnh báo riêng tư trong ViewerScreen).
+     * Ảnh chỉ chứa đúng 1 trang này — tính năng Hỏi Gemini không bao giờ gửi
+     * cả file luật đi (xem GeminiClient.kt + hộp nhập key trong ViewerScreen).
      */
     fun renderPageToPng(context: Context, file: File, pageIndex: Int, widthPx: Int = 2000): File {
         val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -38,7 +38,7 @@ object PdfPageImage {
                 val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                 bmp.eraseColor(Color.WHITE)
                 page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                val dir = File(context.cacheDir, "muse-help").apply { mkdirs() }
+                val dir = File(context.cacheDir, "gemini-help").apply { mkdirs() }
                 val out = File(dir, "trang-${idx + 1}.png")
                 FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 bmp.recycle()

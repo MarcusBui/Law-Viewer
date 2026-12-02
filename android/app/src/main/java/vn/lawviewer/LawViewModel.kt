@@ -1,13 +1,13 @@
 package vn.lawviewer
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class LawScreen { Home, Viewer }
 
@@ -114,50 +115,86 @@ class LawViewModel(private val repo: LawRepository) : ViewModel() {
     private val _ocrInstalling = MutableStateFlow(false)
     val ocrInstalling: StateFlow<Boolean> = _ocrInstalling.asStateFlow()
 
-    // ---- "Nhờ Muse đọc hộ" (share thủ công, xem MuseHelp.kt) ----
-    private val _showPrivacyDialog = MutableStateFlow(false)
-    val showPrivacyDialog: StateFlow<Boolean> = _showPrivacyDialog.asStateFlow()
+    // ---- Hỏi Gemini (gửi ảnh 1 trang tới API Gemini, tự lấy kết quả về) ----
+    private val _geminiBusy = MutableStateFlow(false)
+    val geminiBusy: StateFlow<Boolean> = _geminiBusy.asStateFlow()
 
-    private val _museHelpBusy = MutableStateFlow(false)
-    val museHelpBusy: StateFlow<Boolean> = _museHelpBusy.asStateFlow()
+    /** Hộp nhập key API Gemini (hiện khi chưa có key, hoặc user bấm "Đổi key"). */
+    private val _showGeminiKeyDialog = MutableStateFlow(false)
+    val showGeminiKeyDialog: StateFlow<Boolean> = _showGeminiKeyDialog.asStateFlow()
 
-    /** Trang PDF sẽ gửi (1-based, để hiển thị) + file PNG đã render, chờ xác nhận. */
-    private val _pendingMusePage = MutableStateFlow<Int?>(null)
-    val pendingMusePage: StateFlow<Int?> = _pendingMusePage.asStateFlow()
-    private var pendingMusePng: java.io.File? = null
+    /** Text key user đang nhập trong hộp key (chưa lưu). */
+    private val _geminiKeyDraft = MutableStateFlow("")
+    val geminiKeyDraft: StateFlow<String> = _geminiKeyDraft.asStateFlow()
 
-    private val _showPasteDialog = MutableStateFlow(false)
-    val showPasteDialog: StateFlow<Boolean> = _showPasteDialog.asStateFlow()
+    /** Trang PDF sẽ gửi Gemini (1-based, để hiển thị) + Điều đang chọn lúc bấm nút. */
+    private val _geminiPage = MutableStateFlow<Int?>(null)
+    val geminiPage: StateFlow<Int?> = _geminiPage.asStateFlow()
+    private var geminiSectionIndex: Int = 0
 
-    private val _pastedText = MutableStateFlow("")
-    val pastedText: StateFlow<String> = _pastedText.asStateFlow()
+    /** Kết quả Gemini trả về — chỉ preview, chưa ghi Room. */
+    private val _showGeminiResultDialog = MutableStateFlow(false)
+    val showGeminiResultDialog: StateFlow<Boolean> = _showGeminiResultDialog.asStateFlow()
 
-    /** Cây đề mục preview từ text vừa paste — chỉ preview, chưa ghi Room. */
-    private val _pastedPreview = MutableStateFlow<List<LawNode>>(emptyList())
-    val pastedPreview: StateFlow<List<LawNode>> = _pastedPreview.asStateFlow()
+    private val _geminiResultText = MutableStateFlow("")
+    val geminiResultText: StateFlow<String> = _geminiResultText.asStateFlow()
 
-    /** Điều đang chọn lúc mở hộp paste — text paste sẽ thay vào đúng Điều này. */
-    private var pasteSectionIndex: Int = 0
+    /** Cây đề mục preview từ kết quả Gemini — chỉ preview, chưa ghi Room. */
+    private val _geminiPreview = MutableStateFlow<List<LawNode>>(emptyList())
+    val geminiPreview: StateFlow<List<LawNode>> = _geminiPreview.asStateFlow()
 
-    /**
-     * Nút "Nhờ Muse đọc hộ" chỉ hiện khi Điều đang xem trích text được ít ký tự
-     * (file scan khó / OCR local kém) — Điều đọc ngon thì không cần nhờ.
-     * Điều kiện: file là PDF và (luật đang cần OCR, hoặc thân Điều < 50 ký tự chữ).
-     */
-    fun sectionNeedsMuseHelp(sectionIndex: Int): Boolean {
-        val doc = _currentDoc.value ?: return false
-        if (doc.fileType != "application/pdf") return false
-        if (doc.needsOcr) return true
-        val body = _sections.value.getOrNull(sectionIndex)?.body ?: return false
-        return body.count { it.isLetterOrDigit() } < 50
+    /** Key API Gemini đã lưu trên máy ("" nếu chưa nhập). */
+    private fun geminiApiKey(context: Context): String =
+        context.getSharedPreferences("lawviewer_prefs", Context.MODE_PRIVATE)
+            .getString("gemini_api_key", "") ?: ""
+
+    /** Bấm "✦ Hỏi Gemini": gửi ảnh trang chứa Điều đang xem tới Gemini.
+     *  Nút luôn hiện (user yêu cầu 02/12/2026) — thấy chỗ nào chưa chính xác
+     *  thì bấm, app tự gửi và tự lấy kết quả về, không cần share qua chat. */
+    fun onGeminiClicked(context: Context, sectionIndex: Int) {
+        val doc = _currentDoc.value ?: return
+        if (doc.fileType != "application/pdf") {
+            _toast.value = "Chỉ gửi được trang PDF (ảnh) cho Gemini."
+            return
+        }
+        if (geminiApiKey(context).isBlank()) {
+            geminiSectionIndex = sectionIndex
+            _geminiKeyDraft.value = ""
+            _showGeminiKeyDialog.value = true
+            return
+        }
+        askGemini(context, sectionIndex)
     }
 
-    /** Bấm "Nhờ Muse đọc hộ": render trang chứa Điều đang chọn ra PNG, rồi hỏi
-     * riêng tư (chỉ 1 lần) trước khi mở share sheet. */
-    fun onMuseHelpClicked(context: Context, sectionIndex: Int) {
+    fun dismissGeminiKeyDialog() { _showGeminiKeyDialog.value = false }
+
+    fun updateGeminiKeyDraft(text: String) { _geminiKeyDraft.value = text }
+
+    /** User nhập key xong bấm Lưu: lưu key trên máy rồi gửi luôn trang đang chờ. */
+    fun saveGeminiKeyAndAsk(context: Context) {
+        val key = _geminiKeyDraft.value.trim()
+        if (key.isEmpty()) {
+            _toast.value = "Chưa nhập key Gemini."
+            return
+        }
+        context.getSharedPreferences("lawviewer_prefs", Context.MODE_PRIVATE)
+            .edit().putString("gemini_api_key", key).apply()
+        _showGeminiKeyDialog.value = false
+        askGemini(context, geminiSectionIndex)
+    }
+
+    /** Mở hộp nhập key để đổi key đã lưu (nút "Đổi key"). */
+    fun openGeminiKeyDialog(context: Context) {
+        _geminiKeyDraft.value = geminiApiKey(context)
+        _showGeminiKeyDialog.value = true
+    }
+
+    /** Render trang chứa Điều đang chọn ra PNG rồi gửi Gemini, chờ kết quả. */
+    private fun askGemini(context: Context, sectionIndex: Int) {
         val doc = _currentDoc.value ?: return
+        geminiSectionIndex = sectionIndex
         viewModelScope.launch {
-            _museHelpBusy.value = true
+            _geminiBusy.value = true
             try {
                 val file = repo.attachmentFileFor(doc)
                 if (file == null) {
@@ -165,70 +202,52 @@ class LawViewModel(private val repo: LawRepository) : ViewModel() {
                     return@launch
                 }
                 val pageIndex = repo.findPageForSection(doc, sectionIndex)
-                val png = PdfPageImage.renderPageToPng(context, file, pageIndex)
-                pendingMusePng = png
-                _pendingMusePage.value = pageIndex + 1
-                if (MuseHelp.isPrivacyAcknowledged(context)) {
-                    sharePendingPage(context)
-                } else {
-                    _showPrivacyDialog.value = true
+                val png = withContext(Dispatchers.IO) {
+                    PdfPageImage.renderPageToPng(context, file, pageIndex)
+                }
+                _geminiPage.value = pageIndex + 1
+                _toast.value = "Đã gửi trang ${pageIndex + 1} cho Gemini, đang chờ kết quả..."
+                val result = withContext(Dispatchers.IO) {
+                    GeminiClient.askGemini(
+                        geminiApiKey(context),
+                        png,
+                        doc.title.ifEmpty { "Luật" },
+                        pageIndex + 1,
+                    )
+                }
+                result.onSuccess { text ->
+                    _geminiResultText.value = text
+                    _geminiPreview.value = OutlineParser.parseOutline(text)
+                    _showGeminiResultDialog.value = true
+                }.onFailure { e ->
+                    _toast.value = e.message ?: "Không hỏi được Gemini."
                 }
             } catch (e: Exception) {
                 _toast.value = e.message ?: "Không chụp được trang này."
             } finally {
-                _museHelpBusy.value = false
+                _geminiBusy.value = false
             }
         }
     }
 
-    fun dismissPrivacyDialog() { _showPrivacyDialog.value = false }
-
-    /** User xác nhận cảnh báo riêng tư: ghi nhớ 1 lần rồi mở share sheet. */
-    fun confirmPrivacyAndShare(context: Context) {
-        MuseHelp.setPrivacyAcknowledged(context)
-        _showPrivacyDialog.value = false
-        sharePendingPage(context)
-    }
-
-    private fun sharePendingPage(context: Context) {
-        val doc = _currentDoc.value ?: return
-        val png = pendingMusePng ?: return
-        val page = _pendingMusePage.value ?: 1
-        val intent = MuseHelp.buildShareIntent(context, png, doc.title.ifEmpty { "Luật" }, page)
-        context.startActivity(Intent.createChooser(intent, "Chia sẻ trang này sang Muse / chat"))
-    }
-
-    fun openPasteImport(sectionIndex: Int) {
-        pasteSectionIndex = sectionIndex
-        _pastedText.value = ""
-        _pastedPreview.value = emptyList()
-        _showPasteDialog.value = true
-    }
-
-    fun dismissPasteDialog() { _showPasteDialog.value = false }
-
-    /** User paste text Muse trả về → parse ngay để preview, chưa ghi gì cả. */
-    fun updatePastedText(text: String) {
-        _pastedText.value = text
-        _pastedPreview.value = if (text.isBlank()) emptyList() else OutlineParser.parseOutline(text)
-    }
+    fun dismissGeminiResultDialog() { _showGeminiResultDialog.value = false }
 
     /** User đã xem preview và bấm Lưu: lúc này mới ghi text + cây mới vào Room. */
-    fun savePasted() {
+    fun saveGeminiResult() {
         val doc = _currentDoc.value ?: return
-        val text = _pastedText.value
+        val text = _geminiResultText.value
         if (text.isBlank()) {
-            _toast.value = "Chưa paste text nào."
+            _toast.value = "Kết quả Gemini đang trống."
             return
         }
         viewModelScope.launch {
             try {
-                repo.applyPastedPageText(doc.id, pasteSectionIndex, text)
-                _showPasteDialog.value = false
-                _toast.value = "Đã lưu kết quả từ Muse."
+                repo.applyPastedPageText(doc.id, geminiSectionIndex, text)
+                _showGeminiResultDialog.value = false
+                _toast.value = "Đã lưu kết quả từ Gemini."
                 openLaw(doc)
             } catch (e: Exception) {
-                _toast.value = e.message ?: "Không lưu được kết quả paste."
+                _toast.value = e.message ?: "Không lưu được kết quả Gemini."
             }
         }
     }

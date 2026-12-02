@@ -181,7 +181,7 @@ fun reflowBodyLines(lines: List<String>): List<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Khối mở đầu: tách dòng gộp 2 cột + căn giữa như bản gốc
+// Khối mở đầu: tách dòng gộp 2 cột + hiển thị 2 cột như bản gốc
 // ---------------------------------------------------------------------------
 
 /** Loại văn bản in hoa ở đầu phần mở đầu ("NGHỊ QUYẾT", "THÔNG TƯ"...). */
@@ -221,48 +221,80 @@ private val TIEU_NGU_REGEX =
 private val SO_DATE_REGEX =
     Regex("""(?iu)^(Số:\s*\S+)\s+((?:[^,]+),\s*ngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+\d{4}.*)$""")
 
-/** Tách 1 dòng tại vị trí khớp regex: [phần trước, phần khớp, phần sau]. */
-private fun splitAt(line: String, regex: Regex): List<String> {
-    val m = regex.find(line) ?: return listOf(line)
-    val before = line.substring(0, m.range.first).trim()
-    val after = line.substring(m.range.last + 1).trim()
-    return listOfNotNull(before.ifEmpty { null }, m.value.trim(), after.ifEmpty { null })
-}
+/**
+ * 1 ô trong đầu văn bản 2 cột: trái = cơ quan ban hành / "Số:", phải =
+ * quốc hiệu / tiêu ngữ / ngày ban hành. Dòng "Số:" và dòng ngày thì
+ * không đậm, còn lại (cơ quan, quốc hiệu, tiêu ngữ) in đậm như bản gốc.
+ */
+data class HeaderCell(val text: String, val bold: Boolean)
 
-/** Tách dòng "Số: ... <địa danh>, ngày ...": số hiệu 1 dòng, ngày 1 dòng. */
-private fun splitSoDate(line: String): List<String> {
-    val m = SO_DATE_REGEX.find(line) ?: return listOf(line)
-    return listOf(m.groupValues[1].trim(), m.groupValues[2].trim())
-}
+/** 1 hàng của đầu văn bản: ô trái + ô phải (ô nào trống thì text = ""). */
+data class HeaderRow(val left: HeaderCell, val right: HeaderCell)
 
 /**
- * Tách dòng đầu văn bản bị gộp 2 cột khi trích PDF.
+ * Phần mở đầu đã xếp lại để hiển thị đúng như bản gốc:
+ * - headerRows: đầu văn bản 2 cột (cơ quan | quốc hiệu...),
+ * - typeLine: dòng loại văn bản ("NGHỊ QUYẾT", "" nếu không nhận ra),
+ * - name: tên văn bản nối thành 1 dòng ("" nếu không có),
+ * - body: các đoạn thân ("Căn cứ ..." trở đi) đã nối dòng, căn đều.
+ */
+data class PreambleContent(
+    val headerRows: List<HeaderRow>,
+    val typeLine: String,
+    val name: String,
+    val body: List<String>,
+)
+
+/**
+ * Tách 1 dòng đầu văn bản thành (trái, phải) của 2 cột bản gốc.
  *
  * Bản gốc trình bày 2 cột: trái là cơ quan ban hành, phải là quốc hiệu /
  * tiêu ngữ — nhưng text layer ghi chúng chung 1 dòng, vd "HỘI ĐỒNG THẨM
  * PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM". Tách tại cụm quốc hiệu, tiêu
  * ngữ (cụm cố định, khớp không dấu/hoa-thường) và tại ranh giới số hiệu /
- * ngày ban hành. Giữ giống hệt bản Windows (outline.rs).
+ * ngày ban hành. Dòng đứng một mình: ngày ban hành thì thuộc cột phải,
+ * còn lại (cơ quan, "Số:") thuộc cột trái.
+ * Giữ giống hệt bản Windows (outline.rs).
  */
+fun splitPreambleHeaderPair(line: String): Pair<String?, String?> {
+    val t = line.trim()
+    if (t.isEmpty()) return null to null
+    for (regex in listOf(QUOC_HIEU_REGEX, TIEU_NGU_REGEX)) {
+        val m = regex.find(t) ?: continue
+        val before = t.substring(0, m.range.first).trim()
+        val after = t.substring(m.range.last + 1).trim()
+        val right = (m.value.trim() + if (after.isEmpty()) "" else " $after").trim()
+        return before.ifEmpty { null } to right
+    }
+    val so = SO_DATE_REGEX.find(t)
+    if (so != null) return so.groupValues[1].trim() to so.groupValues[2].trim()
+    return if (isDateLine(t)) null to t else t to null
+}
+
+/** Tách dòng đầu văn bản thành các dòng lẻ (trái rồi phải) — dùng khi chỉ
+ *  cần danh sách dòng phẳng, vd để tìm dòng loại văn bản. */
 fun splitPreambleHeaderLine(line: String): List<String> {
-    var parts = listOf(line)
-    parts = parts.flatMap { splitAt(it, QUOC_HIEU_REGEX) }
-    parts = parts.flatMap { splitAt(it, TIEU_NGU_REGEX) }
-    parts = parts.flatMap { splitSoDate(it) }
-    return parts.map { it.trim() }.filter { it.isNotEmpty() }
+    val (left, right) = splitPreambleHeaderPair(line)
+    return listOfNotNull(left, right).map { it.trim() }.filter { it.isNotEmpty() }
 }
 
 /**
- * Xếp lại phần mở đầu để hiển thị đúng như bản gốc (góp ý user 02/12/2026):
- * - Cơ quan ban hành, quốc hiệu, tiêu ngữ, loại + tên văn bản: mỗi dòng 1
- *   đoạn, căn giữa, in đậm (dòng "Số:" và dòng ngày thì căn giữa, không đậm).
- * - Tên văn bản (các dòng sau loại văn bản tới trước "Căn cứ"): nối thành
- *   1 đoạn, căn giữa, in đậm.
- * - Phần còn lại ("Căn cứ ..." trở đi): nối dòng + căn đều như thân Điều.
+ * Xếp lại phần mở đầu để hiển thị đúng như bản gốc (góp ý user 02/12/2026,
+ * sau khi xem ảnh chụp bản mới): đầu văn bản phải là 2 CỘT (trái: cơ quan
+ * + "Số:", phải: quốc hiệu + tiêu ngữ + ngày), các dòng khít nhau — trước
+ * đây mỗi dòng là 1 đoạn riêng trong cùng 1 Text nên khoảng cách dòng xa
+ * quá, trông không giống bản gốc.
  *
- * Không nhận ra loại văn bản thì không căn giữa gì cả — chỉ nối dòng thân.
+ * - Đầu văn bản (các dòng trước dòng loại văn bản): ghép các dòng trái/phải
+ *   thành từng hàng 2 cột. Dòng trái lẻ (cơ quan đứng 1 mình) thì chờ dòng
+ *   phải sau nó để ghép hàng; dòng phải lẻ thì ghép với trái đang chờ.
+ * - Loại văn bản + tên văn bản: căn giữa, in đậm (tên nối thành 1 dòng).
+ * - Phần còn lại ("Căn cứ ..." trở đi): nối dòng, căn đều như thân Điều.
+ *
+ * Không nhận ra loại văn bản thì không có đầu 2 cột — chỉ nối dòng thân.
+ * Giữ giống hệt bản Windows (outline.rs).
  */
-fun formatPreambleBody(rawLines: List<String>): List<BodyParagraph> {
+fun formatPreamble(rawLines: List<String>): PreambleContent {
     val lines = rawLines.flatMap { splitPreambleHeaderLine(it) }
     // Dòng loại văn bản chỉ tìm trong phần trước dòng "Căn cứ" đầu tiên —
     // thân sau đó có thể nhắc "Luật số ..." nhưng không phải dòng loại.
@@ -270,33 +302,39 @@ fun formatPreambleBody(rawLines: List<String>): List<BodyParagraph> {
     val searchEnd = if (canCuFirst >= 0) canCuFirst else lines.size
     val typeIdx = lines.subList(0, searchEnd).indexOfFirst { isDocTypeLine(it) }
     if (typeIdx < 0) {
-        return reflowBodyLines(lines).map { BodyParagraph(it) }
+        return PreambleContent(emptyList(), "", "", reflowBodyLines(lines))
     }
-    val out = mutableListOf<BodyParagraph>()
-    for (i in 0..typeIdx) {
-        val line = lines[i]
-        val plain = isSoLine(line) || isDateLine(line)
-        out.add(BodyParagraph(line, center = true, bold = !plain))
+    // Ghép đầu văn bản (các dòng trước loại văn bản) thành từng hàng 2 cột.
+    fun isRightCell(text: String): Boolean =
+        QUOC_HIEU_REGEX.containsMatchIn(text) ||
+            TIEU_NGU_REGEX.containsMatchIn(text) || isDateLine(text)
+    fun cell(text: String, isRight: Boolean): HeaderCell {
+        val plain = if (isRight) isDateLine(text) else isSoLine(text)
+        return HeaderCell(text, bold = !plain)
     }
+    val rows = mutableListOf<HeaderRow>()
+    var pendingLeft: HeaderCell? = null
+    for (text in lines.subList(0, typeIdx)) {
+        if (isRightCell(text)) {
+            val left = pendingLeft ?: HeaderCell("", false)
+            rows.add(HeaderRow(left, cell(text, isRight = true)))
+            pendingLeft = null
+        } else {
+            pendingLeft?.let { rows.add(HeaderRow(it, HeaderCell("", false))) }
+            pendingLeft = cell(text, isRight = false)
+        }
+    }
+    pendingLeft?.let { rows.add(HeaderRow(it, HeaderCell("", false))) }
     val canCuIdx = lines.subList(typeIdx + 1, lines.size).indexOfFirst { isCanCuLine(it) }
         .let { if (it < 0) -1 else it + typeIdx + 1 }
     // Không có dòng "Căn cứ" thì tên văn bản chỉ lấy 1 dòng sau loại văn bản.
     val nameEnd = if (canCuIdx >= 0) canCuIdx else minOf(typeIdx + 2, lines.size)
-    val nameLines = lines.subList(typeIdx + 1, nameEnd)
-    if (nameLines.isNotEmpty()) {
-        out.add(BodyParagraph(nameLines.joinToString(" ").trim(), center = true, bold = true))
-    }
-    if (nameEnd < lines.size) {
-        reflowBodyLines(lines.subList(nameEnd, lines.size)).forEach {
-            out.add(BodyParagraph(it))
-        }
-    }
-    return out
+    val name = lines.subList(typeIdx + 1, nameEnd).joinToString(" ").trim()
+    val body = if (nameEnd < lines.size) reflowBodyLines(lines.subList(nameEnd, lines.size))
+    else emptyList()
+    return PreambleContent(rows, lines[typeIdx], name, body)
 }
 
-/** Thân 1 Điều/mục thành các đoạn hiển thị: mở đầu thì xếp lại, còn lại nối dòng. */
-fun formatSectionBody(body: String, isPreamble: Boolean): List<BodyParagraph> {
-    val lines = body.lines()
-    return if (isPreamble) formatPreambleBody(lines)
-    else reflowBodyLines(lines).map { BodyParagraph(it) }
-}
+/** Thân 1 Điều/mục thành các đoạn hiển thị: nối dòng để căn đều. */
+fun formatSectionBody(body: String): List<BodyParagraph> =
+    reflowBodyLines(body.lines()).map { BodyParagraph(it) }

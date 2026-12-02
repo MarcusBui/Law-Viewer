@@ -712,7 +712,7 @@ fn ends_sentence(s: &str) -> bool {
 pub fn reflow_body_lines(lines: &[String]) -> Vec<String> {
     let mut paras: Vec<String> = Vec::new();
     let mut cur = String::new();
-    let mut flush = |cur: &mut String, paras: &mut Vec<String>| {
+    let flush = |cur: &mut String, paras: &mut Vec<String>| {
         if !cur.trim().is_empty() {
             paras.push(cur.trim().to_string());
         }
@@ -784,83 +784,111 @@ fn is_date_line(line: &str) -> bool {
         .is_match(&fold_vi(line.trim()))
 }
 
-/// Tách 1 dòng tại vị trí khớp regex: [phần trước, phần khớp, phần sau].
-fn split_at(line: &str, re: &Regex) -> Vec<String> {
-    let Some(m) = re.find(line) else {
-        return vec![line.to_string()];
-    };
-    let before = line[..m.start()].trim();
-    let after = line[m.end()..].trim();
-    let mut out = Vec::new();
-    if !before.is_empty() {
-        out.push(before.to_string());
-    }
-    out.push(m.as_str().trim().to_string());
-    if !after.is_empty() {
-        out.push(after.to_string());
-    }
-    out
+/// 1 ô trong đầu văn bản 2 cột: trái = cơ quan ban hành / "Số:", phải =
+/// quốc hiệu / tiêu ngữ / ngày ban hành. Dòng "Số:" và dòng ngày thì
+/// không đậm, còn lại (cơ quan, quốc hiệu, tiêu ngữ) in đậm như bản gốc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderCell {
+    pub text: String,
+    pub bold: bool,
 }
 
-/// Tách dòng "Số: ... <địa danh>, ngày ...": số hiệu 1 dòng, ngày 1 dòng.
-fn split_so_date(line: &str) -> Vec<String> {
-    let Some(c) = rx!(
-        r"(?i)^(Số:\s*\S+)\s+((?:[^,]+),\s*ngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+\d{4}.*)$"
-    )
-    .captures(line)
-    else {
-        return vec![line.to_string()];
-    };
-    vec![
-        c.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default(),
-        c.get(2).map(|m| m.as_str().trim().to_string()).unwrap_or_default(),
-    ]
+/// 1 hàng của đầu văn bản: ô trái + ô phải (ô nào trống thì text = "").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderRow {
+    pub left: HeaderCell,
+    pub right: HeaderCell,
 }
 
-/// Tách dòng đầu văn bản bị gộp 2 cột khi trích PDF.
+/// Phần mở đầu đã xếp lại để hiển thị đúng như bản gốc:
+/// - header_rows: đầu văn bản 2 cột (cơ quan | quốc hiệu...),
+/// - type_line: dòng loại văn bản ("NGHỊ QUYẾT", "" nếu không nhận ra),
+/// - name: tên văn bản nối thành 1 dòng ("" nếu không có),
+/// - body: các đoạn thân ("Căn cứ ..." trở đi) đã nối dòng, căn đều.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreambleContent {
+    pub header_rows: Vec<HeaderRow>,
+    pub type_line: String,
+    pub name: String,
+    pub body: Vec<String>,
+}
+
+/// Tách 1 dòng đầu văn bản thành (trái, phải) của 2 cột bản gốc.
 ///
 /// Bản gốc trình bày 2 cột: trái là cơ quan ban hành, phải là quốc hiệu /
 /// tiêu ngữ — nhưng text layer ghi chúng chung 1 dòng, vd "HỘI ĐỒNG THẨM
 /// PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM". Tách tại cụm quốc hiệu, tiêu
 /// ngữ (cụm cố định, khớp không dấu/hoa-thường) và tại ranh giới số hiệu /
-/// ngày ban hành. Giữ giống hệt bản Android (TextClean.kt).
+/// ngày ban hành. Dòng đứng một mình: ngày ban hành thì thuộc cột phải,
+/// còn lại (cơ quan, "Số:") thuộc cột trái.
+/// Giữ giống hệt bản Android (TextClean.kt).
+pub fn split_preamble_header_pair(line: &str) -> (Option<String>, Option<String>) {
+    let t = line.trim();
+    if t.is_empty() {
+        return (None, None);
+    }
+    for re in [
+        rx!(r"(?i)CỘNG\s+HÒA\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA\s+VIỆT\s+NAM"),
+        rx!(r"(?i)Độc\s+lập\s*[-–—]\s*Tự\s+do\s*[-–—]\s*Hạnh\s+phúc"),
+    ] {
+        if let Some(m) = re.find(t) {
+            let before = t[..m.start()].trim();
+            let after = t[m.end()..].trim();
+            let right = if after.is_empty() {
+                m.as_str().trim().to_string()
+            } else {
+                format!("{} {}", m.as_str().trim(), after)
+            };
+            return (
+                if before.is_empty() { None } else { Some(before.to_string()) },
+                Some(right),
+            );
+        }
+    }
+    if let Some(c) = rx!(
+        r"(?i)^(Số:\s*\S+)\s+((?:[^,]+),\s*ngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+\d{4}.*)$"
+    )
+    .captures(t)
+    {
+        return (
+            Some(c.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default()),
+            Some(c.get(2).map(|m| m.as_str().trim().to_string()).unwrap_or_default()),
+        );
+    }
+    if is_date_line(t) {
+        (None, Some(t.to_string()))
+    } else {
+        (Some(t.to_string()), None)
+    }
+}
+
+/// Tách dòng đầu văn bản thành các dòng lẻ (trái rồi phải) — dùng khi chỉ
+/// cần danh sách dòng phẳng, vd để tìm dòng loại văn bản.
 pub fn split_preamble_header_line(line: &str) -> Vec<String> {
-    let mut parts = vec![line.to_string()];
-    parts = parts
-        .iter()
-        .flat_map(|l| {
-            split_at(
-                l,
-                rx!(r"(?i)CỘNG\s+HÒA\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA\s+VIỆT\s+NAM"),
-            )
-        })
-        .collect();
-    parts = parts
-        .iter()
-        .flat_map(|l| {
-            split_at(
-                l,
-                rx!(r"(?i)Độc\s+lập\s*[-–—]\s*Tự\s+do\s*[-–—]\s*Hạnh\s+phúc"),
-            )
-        })
-        .collect();
-    parts = parts.iter().flat_map(|l| split_so_date(l)).collect();
-    parts
-        .iter()
-        .map(|l| l.trim().to_string())
-        .filter(|l| !l.is_empty())
+    let (left, right) = split_preamble_header_pair(line);
+    [left, right]
+        .into_iter()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .collect()
 }
 
-/// Xếp lại phần mở đầu để hiển thị đúng như bản gốc (góp ý user 02/12/2026):
-/// - Cơ quan ban hành, quốc hiệu, tiêu ngữ, loại + tên văn bản: mỗi dòng 1
-///   đoạn, căn giữa, in đậm (dòng "Số:" và dòng ngày thì căn giữa, không đậm).
-/// - Tên văn bản (các dòng sau loại văn bản tới trước "Căn cứ"): nối thành
-///   1 đoạn, căn giữa, in đậm.
-/// - Phần còn lại ("Căn cứ ..." trở đi): nối dòng + căn đều như thân Điều.
+/// Xếp lại phần mở đầu để hiển thị đúng như bản gốc (góp ý user 02/12/2026,
+/// sau khi xem ảnh chụp bản mới): đầu văn bản phải là 2 CỘT (trái: cơ quan
+/// + "Số:", phải: quốc hiệu + tiêu ngữ + ngày), các dòng khít nhau — trước
+/// đây mỗi dòng là 1 đoạn riêng nên khoảng cách dòng xa quá, trông không
+/// giống bản gốc.
 ///
-/// Không nhận ra loại văn bản thì không căn giữa gì cả — chỉ nối dòng thân.
-pub fn format_preamble_body(raw_lines: &[String]) -> Vec<BodyParagraph> {
+/// - Đầu văn bản (các dòng trước dòng loại văn bản): ghép các dòng trái/phải
+///   thành từng hàng 2 cột. Dòng trái lẻ (cơ quan đứng 1 mình) thì chờ dòng
+///   phải sau nó để ghép hàng; dòng phải lẻ thì ghép với trái đang chờ.
+/// - Loại văn bản + tên văn bản: căn giữa, in đậm (tên nối thành 1 dòng).
+/// - Phần còn lại ("Căn cứ ..." trở đi): nối dòng, căn đều như thân Điều.
+///
+/// Không nhận ra loại văn bản thì không có đầu 2 cột — chỉ nối dòng thân.
+/// Giữ giống hệt bản Android (TextClean.kt).
+pub fn format_preamble(raw_lines: &[String]) -> PreambleContent {
     let lines: Vec<String> = raw_lines
         .iter()
         .flat_map(|l| split_preamble_header_line(l))
@@ -871,15 +899,47 @@ pub fn format_preamble_body(raw_lines: &[String]) -> Vec<BodyParagraph> {
     let search_end = can_cu_first.unwrap_or(lines.len());
     let type_idx = lines[..search_end].iter().position(|l| is_doc_type_line(l));
     let Some(type_idx) = type_idx else {
-        return reflow_body_lines(&lines)
-            .into_iter()
-            .map(|t| BodyParagraph { text: t, center: false, bold: false })
-            .collect();
+        return PreambleContent {
+            header_rows: Vec::new(),
+            type_line: String::new(),
+            name: String::new(),
+            body: reflow_body_lines(&lines),
+        };
     };
-    let mut out: Vec<BodyParagraph> = Vec::new();
-    for line in &lines[..=type_idx] {
-        let plain = is_so_line(line) || is_date_line(line);
-        out.push(BodyParagraph { text: line.clone(), center: true, bold: !plain });
+    // Ghép đầu văn bản (các dòng trước loại văn bản) thành từng hàng 2 cột.
+    fn is_right_cell(text: &str) -> bool {
+        rx!(r"(?i)CỘNG\s+HÒA\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA\s+VIỆT\s+NAM").is_match(text)
+            || rx!(r"(?i)Độc\s+lập\s*[-–—]\s*Tự\s+do\s*[-–—]\s*Hạnh\s+phúc").is_match(text)
+            || is_date_line(text)
+    }
+    fn cell(text: &str, is_right: bool) -> HeaderCell {
+        let plain = if is_right { is_date_line(text) } else { is_so_line(text) };
+        HeaderCell { text: text.to_string(), bold: !plain }
+    }
+    let mut rows: Vec<HeaderRow> = Vec::new();
+    let mut pending_left: Option<HeaderCell> = None;
+    for text in &lines[..type_idx] {
+        if is_right_cell(text) {
+            let left = pending_left.take().unwrap_or(HeaderCell {
+                text: String::new(),
+                bold: false,
+            });
+            rows.push(HeaderRow { left, right: cell(text, true) });
+        } else {
+            if let Some(prev) = pending_left.take() {
+                rows.push(HeaderRow {
+                    left: prev,
+                    right: HeaderCell { text: String::new(), bold: false },
+                });
+            }
+            pending_left = Some(cell(text, false));
+        }
+    }
+    if let Some(left) = pending_left.take() {
+        rows.push(HeaderRow {
+            left,
+            right: HeaderCell { text: String::new(), bold: false },
+        });
     }
     let can_cu_idx = lines[type_idx + 1..]
         .iter()
@@ -887,32 +947,26 @@ pub fn format_preamble_body(raw_lines: &[String]) -> Vec<BodyParagraph> {
         .map(|p| p + type_idx + 1);
     // Không có dòng "Căn cứ" thì tên văn bản chỉ lấy 1 dòng sau loại văn bản.
     let name_end = can_cu_idx.unwrap_or((type_idx + 2).min(lines.len()));
-    let name_lines = &lines[type_idx + 1..name_end];
-    if !name_lines.is_empty() {
-        out.push(BodyParagraph {
-            text: name_lines.join(" ").trim().to_string(),
-            center: true,
-            bold: true,
-        });
+    let name = lines[type_idx + 1..name_end].join(" ").trim().to_string();
+    let body = if name_end < lines.len() {
+        reflow_body_lines(&lines[name_end..])
+    } else {
+        Vec::new()
+    };
+    PreambleContent {
+        header_rows: rows,
+        type_line: lines[type_idx].clone(),
+        name,
+        body,
     }
-    if name_end < lines.len() {
-        for t in reflow_body_lines(&lines[name_end..]) {
-            out.push(BodyParagraph { text: t, center: false, bold: false });
-        }
-    }
-    out
 }
 
-/// Thân 1 Điều/mục thành các đoạn hiển thị: mở đầu thì xếp lại, còn lại nối dòng.
-pub fn format_section_body(lines: &[String], is_preamble: bool) -> Vec<BodyParagraph> {
-    if is_preamble {
-        format_preamble_body(lines)
-    } else {
-        reflow_body_lines(lines)
-            .into_iter()
-            .map(|t| BodyParagraph { text: t, center: false, bold: false })
-            .collect()
-    }
+/// Thân 1 Điều/mục thành các đoạn hiển thị: nối dòng để căn đều.
+pub fn format_section_body(lines: &[String]) -> Vec<BodyParagraph> {
+    reflow_body_lines(lines)
+        .into_iter()
+        .map(|t| BodyParagraph { text: t, center: false, bold: false })
+        .collect()
 }
 
 /// Đếm số dòng đầu section thuộc về tiêu đề (bỏ chúng, viewer đã hiển thị).
@@ -1246,11 +1300,54 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
     }
 
     #[test]
-    fn format_preamble_body_nq04() {
+    fn split_preamble_header_pair_tach_dong_gop_2_cot() {
+        // Đầu văn bản trích gộp 2 cột thành 1 dòng — tách thành (trái, phải).
+        assert_eq!(
+            split_preamble_header_pair("HỘI ĐỒNG THẨM PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"),
+            (
+                Some("HỘI ĐỒNG THẨM PHÁN".to_string()),
+                Some("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM".to_string())
+            )
+        );
+        assert_eq!(
+            split_preamble_header_pair("TÒA ÁN NHÂN DÂN TỐI CAO Độc lập - Tự do - Hạnh phúc"),
+            (
+                Some("TÒA ÁN NHÂN DÂN TỐI CAO".to_string()),
+                Some("Độc lập - Tự do - Hạnh phúc".to_string())
+            )
+        );
+        assert_eq!(
+            split_preamble_header_pair("Số: 04/2025/NQ-HĐTP Hà Nội, ngày 30 tháng 9 năm 2025"),
+            (
+                Some("Số: 04/2025/NQ-HĐTP".to_string()),
+                Some("Hà Nội, ngày 30 tháng 9 năm 2025".to_string())
+            )
+        );
+        // Dòng đứng một mình: quốc hiệu/tiêu ngữ/ngày thì cột phải, còn lại cột trái.
+        assert_eq!(
+            split_preamble_header_pair("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"),
+            (None, Some("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM".to_string()))
+        );
+        assert_eq!(
+            split_preamble_header_pair("Hà Nội, ngày 30 tháng 9 năm 2025"),
+            (None, Some("Hà Nội, ngày 30 tháng 9 năm 2025".to_string()))
+        );
+        assert_eq!(
+            split_preamble_header_pair("HỘI ĐỒNG THẨM PHÁN"),
+            (Some("HỘI ĐỒNG THẨM PHÁN".to_string()), None)
+        );
+        assert_eq!(
+            split_preamble_header_pair("Số: 04/2025/NQ-HĐTP"),
+            (Some("Số: 04/2025/NQ-HĐTP".to_string()), None)
+        );
+    }
+
+    #[test]
+    fn format_preamble_nq04_hai_cot() {
         // Nghị quyết 04/2025/NQ-HĐTP: đầu văn bản trích gộp 2 cột thành 1 dòng
-        // ("HỘI ĐỒNG THẨM PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM") — phải
-        // tách ra và căn giữa từng dòng như bản gốc.
-        let paras = format_preamble_body(&ls(&[
+        // — phải xếp lại thành từng hàng 2 cột như bản gốc (trái: cơ quan +
+        // "Số:", phải: quốc hiệu + tiêu ngữ + ngày), các dòng khít nhau.
+        let pre = format_preamble(&ls(&[
             "HỘI ĐỒNG THẨM PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
             "TÒA ÁN NHÂN DÂN TỐI CAO Độc lập - Tự do - Hạnh phúc",
             "Số: 04/2025/NQ-HĐTP Hà Nội, ngày 30 tháng 9 năm 2025",
@@ -1268,61 +1365,60 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
             "áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng",
             "trách nhiệm hình sự.",
         ]));
-        let expected = vec![
-            BodyParagraph { text: "HỘI ĐỒNG THẨM PHÁN".into(), center: true, bold: true },
-            BodyParagraph { text: "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM".into(), center: true, bold: true },
-            BodyParagraph { text: "TÒA ÁN NHÂN DÂN TỐI CAO".into(), center: true, bold: true },
-            BodyParagraph { text: "Độc lập - Tự do - Hạnh phúc".into(), center: true, bold: true },
-            BodyParagraph { text: "Số: 04/2025/NQ-HĐTP".into(), center: true, bold: false },
-            BodyParagraph { text: "Hà Nội, ngày 30 tháng 9 năm 2025".into(), center: true, bold: false },
-            BodyParagraph { text: "NGHỊ QUYẾT".into(), center: true, bold: true },
-            BodyParagraph {
-                text: "Hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự".into(),
-                center: true,
-                bold: true,
-            },
-            BodyParagraph {
-                text: "Căn cứ Luật Tổ chức Tòa án nhân dân số 34/2024/QH15 đã được sửa đổi, bổ sung một số điều theo Luật số 81/2025/QH15;".into(),
-                center: false,
-                bold: false,
-            },
-            BodyParagraph {
-                text: "Để áp dụng đúng và thống nhất quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự số 100/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 12/2017/QH14, Luật số 59/2024/QH15 và Luật số 86/2025/QH15;".into(),
-                center: false,
-                bold: false,
-            },
-            BodyParagraph {
-                text: "Sau khi có ý kiến của Viện trưởng Viện kiểm sát nhân dân tối cao và Bộ trưởng Bộ Tư pháp;".into(),
-                center: false,
-                bold: false,
-            },
-            BodyParagraph {
-                text: "Hội đồng Thẩm phán Tòa án nhân dân tối cao ban hành Nghị quyết hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự.".into(),
-                center: false,
-                bold: false,
-            },
-        ];
-        assert_eq!(paras, expected);
-    }
-
-    #[test]
-    fn format_preamble_body_khong_nhan_loai() {
-        // Không nhận ra loại văn bản thì không căn giữa gì cả, chỉ nối dòng.
         assert_eq!(
-            format_preamble_body(&ls(&["Dòng đầu chưa hết", "câu nên nối lại.", "Dòng sau."])),
+            pre.header_rows,
             vec![
-                BodyParagraph { text: "Dòng đầu chưa hết câu nên nối lại.".into(), center: false, bold: false },
-                BodyParagraph { text: "Dòng sau.".into(), center: false, bold: false },
-            ],
+                HeaderRow {
+                    left: HeaderCell { text: "HỘI ĐỒNG THẨM PHÁN".into(), bold: true },
+                    right: HeaderCell { text: "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM".into(), bold: true },
+                },
+                HeaderRow {
+                    left: HeaderCell { text: "TÒA ÁN NHÂN DÂN TỐI CAO".into(), bold: true },
+                    right: HeaderCell { text: "Độc lập - Tự do - Hạnh phúc".into(), bold: true },
+                },
+                HeaderRow {
+                    left: HeaderCell { text: "Số: 04/2025/NQ-HĐTP".into(), bold: false },
+                    right: HeaderCell { text: "Hà Nội, ngày 30 tháng 9 năm 2025".into(), bold: false },
+                },
+            ]
+        );
+        assert_eq!(pre.type_line, "NGHỊ QUYẾT");
+        assert_eq!(
+            pre.name,
+            "Hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự"
+        );
+        assert_eq!(
+            pre.body,
+            ls(&[
+                "Căn cứ Luật Tổ chức Tòa án nhân dân số 34/2024/QH15 đã được sửa đổi, bổ sung một số điều theo Luật số 81/2025/QH15;",
+                "Để áp dụng đúng và thống nhất quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự số 100/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 12/2017/QH14, Luật số 59/2024/QH15 và Luật số 86/2025/QH15;",
+                "Sau khi có ý kiến của Viện trưởng Viện kiểm sát nhân dân tối cao và Bộ trưởng Bộ Tư pháp;",
+                "Hội đồng Thẩm phán Tòa án nhân dân tối cao ban hành Nghị quyết hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự.",
+            ])
         );
     }
 
     #[test]
-    fn format_preamble_body_blhs_loai_va_ten_chung_dong() {
-        // VBHN 01/VBHN-VPQH: loại + tên văn bản chung 1 dòng "BỘ LUẬT HÌNH SỰ"
-        // — dòng đó vẫn phải căn giữa, đậm như dòng loại văn bản.
+    fn format_preamble_khong_nhan_loai() {
+        // Không nhận ra loại văn bản thì không có đầu 2 cột — chỉ nối dòng.
         assert_eq!(
-            format_preamble_body(&ls(&[
+            format_preamble(&ls(&["Dòng đầu chưa hết", "câu nên nối lại.", "Dòng sau."])),
+            PreambleContent {
+                header_rows: vec![],
+                type_line: String::new(),
+                name: String::new(),
+                body: ls(&["Dòng đầu chưa hết câu nên nối lại.", "Dòng sau."]),
+            }
+        );
+    }
+
+    #[test]
+    fn format_preamble_blhs_loai_va_ten_chung_dong() {
+        // VBHN 01/VBHN-VPQH: loại + tên văn bản chung 1 dòng "BỘ LUẬT HÌNH SỰ"
+        // — dòng đó vẫn là dòng loại văn bản. Tiêu ngữ đứng 1 mình thì thành
+        // hàng chỉ có ô phải (ô trái trống).
+        assert_eq!(
+            format_preamble(&ls(&[
                 "VĂN PHÒNG QUỐC HỘI",
                 "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
                 "Độc lập - Tự do - Hạnh phúc",
@@ -1330,14 +1426,25 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
                 "Hà Nội, ngày 10 tháng 07 năm 2017",
                 "BỘ LUẬT HÌNH SỰ",
             ])),
-            vec![
-                BodyParagraph { text: "VĂN PHÒNG QUỐC HỘI".into(), center: true, bold: true },
-                BodyParagraph { text: "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM".into(), center: true, bold: true },
-                BodyParagraph { text: "Độc lập - Tự do - Hạnh phúc".into(), center: true, bold: true },
-                BodyParagraph { text: "Số: 01/VBHN-VPQH".into(), center: true, bold: false },
-                BodyParagraph { text: "Hà Nội, ngày 10 tháng 07 năm 2017".into(), center: true, bold: false },
-                BodyParagraph { text: "BỘ LUẬT HÌNH SỰ".into(), center: true, bold: true },
-            ],
+            PreambleContent {
+                header_rows: vec![
+                    HeaderRow {
+                        left: HeaderCell { text: "VĂN PHÒNG QUỐC HỘI".into(), bold: true },
+                        right: HeaderCell { text: "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM".into(), bold: true },
+                    },
+                    HeaderRow {
+                        left: HeaderCell { text: String::new(), bold: false },
+                        right: HeaderCell { text: "Độc lập - Tự do - Hạnh phúc".into(), bold: true },
+                    },
+                    HeaderRow {
+                        left: HeaderCell { text: "Số: 01/VBHN-VPQH".into(), bold: false },
+                        right: HeaderCell { text: "Hà Nội, ngày 10 tháng 07 năm 2017".into(), bold: false },
+                    },
+                ],
+                type_line: "BỘ LUẬT HÌNH SỰ".into(),
+                name: String::new(),
+                body: vec![],
+            }
         );
     }
 }

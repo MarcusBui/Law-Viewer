@@ -1,6 +1,5 @@
 package vn.lawviewer
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -21,8 +20,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Divider
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -75,7 +72,8 @@ import kotlinx.coroutines.launch
  * - Chế độ đọc (Sáng/Sepia/Tối) + cỡ chữ (15/16/18) chỉ đổi vùng nội dung,
  *   lưu theo máy (SharedPreferences). Nội dung tối đa 680dp căn giữa.
  * - Thanh tiến độ đọc dưới app bar + nút "↑" về đầu trang khi cuộn xa.
- * - "Nhờ Muse đọc hộ" gom vào card cảnh báo (chỉ hiện khi Điều đang xem khó đọc).
+ * - "✦ Hỏi Gemini" luôn hiện dưới app bar: bấm là app tự gửi ảnh trang
+ *   đang xem tới API Gemini và tự lấy kết quả về (xem GeminiClient.kt).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -83,9 +81,8 @@ fun ViewerScreen(vm: LawViewModel) {
     val context = LocalContext.current
     LaunchedEffect(Unit) { vm.loadReadingPrefs(context) }
 
-    val showPrivacy by vm.showPrivacyDialog.collectAsState()
-    val pendingPage by vm.pendingMusePage.collectAsState()
-    val showPaste by vm.showPasteDialog.collectAsState()
+    val showGeminiKey by vm.showGeminiKeyDialog.collectAsState()
+    val showGeminiResult by vm.showGeminiResultDialog.collectAsState()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -110,33 +107,14 @@ fun ViewerScreen(vm: LawViewModel) {
         }
     }
 
-    // ---- Cảnh báo riêng tư (hiện 1 lần, user xác nhận mới share) ----
-    if (showPrivacy) {
-        AlertDialog(
-            onDismissRequest = { vm.dismissPrivacyDialog() },
-            title = { Text("Gửi trang này cho Muse đọc hộ?") },
-            text = {
-                Text(
-                    "Chỉ gửi đúng trang ${pendingPage ?: "?"} đang xem (ảnh PNG), " +
-                        "không gửi cả file luật.\n\n" +
-                        "Ảnh sẽ đi qua app chat mà bạn chọn (cần mạng). " +
-                        "Đừng dùng tính năng này cho trang có thông tin nhạy cảm.",
-                )
-            },
-            confirmButton = {
-                Button(onClick = { vm.confirmPrivacyAndShare(context) }) {
-                    Text("Tôi hiểu, chia sẻ trang này")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { vm.dismissPrivacyDialog() }) { Text("Hủy") }
-            },
-        )
+    // ---- Nhập key API Gemini (hiện khi chưa có key, hoặc bấm "Đổi key") ----
+    if (showGeminiKey) {
+        GeminiKeyDialog(vm)
     }
 
-    // ---- Nhập kết quả từ Muse: paste → preview cây → Lưu mới ghi ----
-    if (showPaste) {
-        PasteResultDialog(vm)
+    // ---- Kết quả Gemini trả về: xem trước → bấm Lưu mới ghi vào Room ----
+    if (showGeminiResult) {
+        GeminiResultDialog(vm)
     }
 }
 
@@ -146,7 +124,6 @@ private fun ViewerScaffold(vm: LawViewModel, wide: Boolean, onOpenDrawer: () -> 
     val doc by vm.currentDoc.collectAsState()
     val sections by vm.sections.collectAsState()
     val selected by vm.selectedNodeIndex.collectAsState()
-    val museBusy by vm.museHelpBusy.collectAsState()
     val fontSize by vm.readingFontSize.collectAsState()
     val readingTheme by vm.readingTheme.collectAsState()
 
@@ -162,7 +139,6 @@ private fun ViewerScaffold(vm: LawViewModel, wide: Boolean, onOpenDrawer: () -> 
 
     val d = doc ?: return
     val currentSection = selected ?: 0
-    val needsHelp = vm.sectionNeedsMuseHelp(currentSection)
     val colors = readingColors(readingTheme)
     val progress = if (sections.size > 1) {
         contentState.firstVisibleItemIndex.toFloat() / (sections.size - 1)
@@ -265,9 +241,9 @@ private fun ViewerScaffold(vm: LawViewModel, wide: Boolean, onOpenDrawer: () -> 
         },
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-            if (needsHelp) {
-                MuseHelpCard(vm, currentSection, museBusy)
-            }
+            // Nút Hỏi Gemini luôn hiện (không chỉ khi Điều khó đọc) — user
+            // thấy chỗ nào chưa chính xác thì bấm ngay (góp ý 02/12/2026).
+            GeminiActionRow(vm, currentSection)
             if (wide) {
                 Row(modifier = Modifier.weight(1f)) {
                     OutlinePanel(vm, modifier = Modifier.width(320.dp))
@@ -412,12 +388,60 @@ private fun ContentList(
                 Divider(color = colors.divider, thickness = 1.dp)
                 Spacer(modifier = Modifier.height(16.dp))
             }
-            // Tiêu đề in đậm 1 lần duy nhất: thân Điều đã bỏ dòng tiêu đề
-            // (OutlineParser.sectionBodies) nên không còn lặp 2 lần nữa.
-            // Phần mở đầu (level 0) KHÔNG hiện tiêu đề "Mở đầu" trong nội
-            // dung — trong cây đề mục ghi "Mở đầu" là đủ, thân bắt đầu luôn
-            // bằng quốc hiệu, tiêu ngữ (góp ý user 02/12/2026).
-            if (section.node.level != 0) {
+            // Thân văn bản: serif, cỡ chữ theo chế độ đọc (15/16/18).
+            // Các dòng PDF đã nối thành đoạn (reflow) rồi mới căn đều — nếu
+            // không nối, mỗi dòng PDF là 1 đoạn riêng thì Justify không kéo
+            // giãn được gì, mép phải vẫn lởm chởm dòng ngắn dòng dài.
+            // Khoản/Điểm thụt đầu dòng treo như bản gốc: dòng nối tiếp thẳng
+            // hàng với chữ sau "1."/"a)", không tụt về lề trái.
+            val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
+                fontSize = fontSize.sp,
+                lineHeight = (fontSize * 1.625f).sp,
+                fontFamily = FontFamily.Serif,
+                color = colors.text,
+            )
+            if (section.node.level == 0) {
+                // Phần mở đầu: đầu văn bản 2 cột + loại/tên căn giữa như bản
+                // gốc (góp ý user 02/12/2026 — bản trước mỗi dòng là 1 đoạn
+                // riêng nên khoảng cách dòng xa quá, không giống bản gốc).
+                // Tiêu đề "Mở đầu" thì KHÔNG hiện trong nội dung — trong cây
+                // đề mục ghi "Mở đầu" là đủ, thân bắt đầu luôn bằng quốc hiệu.
+                val preamble = remember(section.body) { formatPreamble(section.body.lines()) }
+                PreambleHeader(preamble.headerRows, fontSize, colors.text)
+                if (preamble.typeLine.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        preamble.typeLine,
+                        style = bodyStyle.copy(
+                            lineHeight = (fontSize * 1.3f).sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (preamble.name.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        preamble.name,
+                        style = bodyStyle.copy(
+                            lineHeight = (fontSize * 1.4f).sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                if (preamble.body.isNotEmpty()) {
+                    val annotatedBody = remember(preamble.body) {
+                        buildBodyAnnotated(preamble.body.map { BodyParagraph(it) })
+                    }
+                    Text(annotatedBody, style = bodyStyle, textAlign = TextAlign.Justify)
+                }
+            } else {
+                // Tiêu đề in đậm 1 lần duy nhất: thân Điều đã bỏ dòng tiêu đề
+                // (OutlineParser.sectionBodies) nên không còn lặp 2 lần nữa.
                 Text(
                     section.node.displayTitle,
                     style = MaterialTheme.typography.titleMedium.copy(
@@ -427,26 +451,11 @@ private fun ContentList(
                     ),
                 )
                 Spacer(modifier = Modifier.height(6.dp))
+                val annotatedBody = remember(section.body) {
+                    buildBodyAnnotated(formatSectionBody(section.body))
+                }
+                Text(annotatedBody, style = bodyStyle, textAlign = TextAlign.Justify)
             }
-            // Thân văn bản: serif, cỡ chữ theo chế độ đọc (15/16/18).
-            // Các dòng PDF đã nối thành đoạn (reflow) rồi mới căn đều — nếu
-            // không nối, mỗi dòng PDF là 1 đoạn riêng thì Justify không kéo
-            // giãn được gì, mép phải vẫn lởm chởm dòng ngắn dòng dài.
-            // Khoản/Điểm thụt đầu dòng treo như bản gốc: dòng nối tiếp thẳng
-            // hàng với chữ sau "1."/"a)", không tụt về lề trái.
-            val annotatedBody = remember(section.body, section.node.level) {
-                buildBodyAnnotated(section.body, section.node.level == 0)
-            }
-            Text(
-                annotatedBody,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontSize = fontSize.sp,
-                    lineHeight = (fontSize * 1.625f).sp,
-                    fontFamily = FontFamily.Serif,
-                    color = colors.text,
-                ),
-                textAlign = TextAlign.Justify,
-            )
             Spacer(modifier = Modifier.height(16.dp))
         }
         if (sections.isEmpty()) {
@@ -462,18 +471,16 @@ private fun ContentList(
 
 /**
  * Thân Điều thành AnnotatedString — mỗi đoạn 1 ParagraphStyle:
- * - Thân: căn đều 2 bên (Justify) + thụt đầu dòng treo cho Khoản ("1. ...":
- *   dòng đầu ở lề, dòng nối thụt 24sp) và Điểm ("a) ...": dòng đầu thụt
- *   24sp, dòng nối thụt 48sp).
- * - Khối mở đầu: quốc hiệu, tiêu ngữ, loại + tên văn bản thì căn giữa và
- *   in đậm như bản gốc; phần "Căn cứ..." thì căn đều như thân Điều.
+ * - Thân: căn đều 2 bên (Justify) + thụt đầu dòng 24sp cho đoạn thường
+ *   (như bản gốc: đoạn "Căn cứ...", đoạn mở đầu Điều đều thụt đầu dòng).
+ * - Khoản ("1. ..."): dòng đầu ở lề, dòng nối thụt 24sp; Điểm ("a) ..."):
+ *   dòng đầu thụt 24sp, dòng nối thụt 48sp — thụt treo như bản gốc.
  * - Các dòng PDF đã nối thành đoạn trước (TextClean.formatSectionBody) nên
  *   Justify mới kéo giãn đúng các dòng chưa hết câu; dòng hết câu (".")
  *   là dòng cuối đoạn nên được xuống dòng ngắn như thường.
  */
-private fun buildBodyAnnotated(body: String, isPreamble: Boolean): AnnotatedString {
+private fun buildBodyAnnotated(paragraphs: List<BodyParagraph>): AnnotatedString {
     return buildAnnotatedString {
-        val paragraphs = formatSectionBody(body, isPreamble)
         paragraphs.forEachIndexed { idx, para ->
             val indent = when {
                 para.center -> null
@@ -481,7 +488,7 @@ private fun buildBodyAnnotated(body: String, isPreamble: Boolean): AnnotatedStri
                     TextIndent(firstLine = 0.sp, restLine = 24.sp)
                 isDiemStart(para.text) ->
                     TextIndent(firstLine = 24.sp, restLine = 48.sp)
-                else -> null
+                else -> TextIndent(firstLine = 24.sp, restLine = 0.sp)
             }
             val align = if (para.center) TextAlign.Center else TextAlign.Justify
             withStyle(ParagraphStyle(textAlign = align, textIndent = indent)) {
@@ -496,54 +503,76 @@ private fun buildBodyAnnotated(body: String, isPreamble: Boolean): AnnotatedStri
     }
 }
 
-/** Card "Nhờ Muse đọc hộ" — chỉ hiện khi Điều đang xem khó đọc (file scan). */
+/**
+ * Đầu văn bản 2 cột như bản gốc: trái = cơ quan ban hành / "Số:", phải =
+ * quốc hiệu / tiêu ngữ / ngày ban hành. Mỗi hàng là 1 Row, mỗi ô chiếm
+ * nửa chiều rộng và căn giữa trong nửa của mình. Khoảng cách dòng khít
+ * (1.3×) như bản gốc — khác bản trước (mỗi dòng 1 đoạn trong cùng 1 Text
+ * với lineHeight 1.625× nên dòng cách dòng xa quá).
+ */
 @Composable
-private fun MuseHelpCard(vm: LawViewModel, section: Int, museBusy: Boolean) {
+private fun PreambleHeader(rows: List<HeaderRow>, fontSize: Int, textColor: Color) {
+    Column {
+        rows.forEach { row ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HeaderCellText(row.left, fontSize, textColor, Modifier.weight(1f))
+                HeaderCellText(row.right, fontSize, textColor, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeaderCellText(cell: HeaderCell, fontSize: Int, textColor: Color, modifier: Modifier) {
+    Text(
+        cell.text,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontSize = fontSize.sp,
+            lineHeight = (fontSize * 1.3f).sp,
+            fontFamily = FontFamily.Serif,
+            fontWeight = if (cell.bold) FontWeight.Bold else FontWeight.Normal,
+            color = textColor,
+        ),
+        textAlign = TextAlign.Center,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Hàng nút dưới app bar — luôn hiện khi xem luật:
+ * - "✦ Hỏi Gemini": gửi ảnh trang đang xem tới Gemini, tự lấy kết quả về.
+ * - "OCR lại bằng Tesseract": chỉ khi luật đang cần OCR (user bấm "Để sau"
+ *   lúc import, hoặc text layer rác).
+ * - "Đổi key": mở hộp nhập key API Gemini.
+ */
+@Composable
+private fun GeminiActionRow(vm: LawViewModel, section: Int) {
     val context = LocalContext.current
     val doc by vm.currentDoc.collectAsState()
+    val geminiBusy by vm.geminiBusy.collectAsState()
     val ocrInstalling by vm.ocrInstalling.collectAsState()
     val needsOcr = doc?.needsOcr == true
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                if (needsOcr) "Luật này cần OCR (text trích được ít chữ hoặc bị lỗi)."
-                else "Trang này trích text được ít chữ (file scan).",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                "Nhờ Muse đọc hộ chỉ gửi đúng 1 trang đang xem, không gửi cả file.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            // Luật chưa OCR xong (user bấm "Để sau" lúc import, hoặc text layer
-            // rác): cho OCR lại ngay tại đây thay vì phải xóa rồi import lại.
-            if (needsOcr) {
-                Row {
-                    Button(
-                        onClick = { vm.ocrCurrentDoc(context) },
-                        enabled = !ocrInstalling && !museBusy,
-                    ) { Text(if (ocrInstalling) "Đang OCR..." else "OCR lại bằng Tesseract") }
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-            }
-            Row {
-                Button(
-                    onClick = { vm.onMuseHelpClicked(context, section) },
-                    enabled = !museBusy,
-                ) { Text(if (museBusy) "Đang chụp trang..." else "Nhờ Muse đọc hộ") }
-                Spacer(modifier = Modifier.width(8.dp))
-                OutlinedButton(onClick = { vm.openPasteImport(section) }) {
-                    Text("Nhập kết quả từ Muse")
-                }
-            }
+        Button(
+            onClick = { vm.onGeminiClicked(context, section) },
+            enabled = !geminiBusy,
+        ) { Text(if (geminiBusy) "Đang hỏi Gemini..." else "✦ Hỏi Gemini") }
+        if (needsOcr) {
+            Spacer(modifier = Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = { vm.ocrCurrentDoc(context) },
+                enabled = !ocrInstalling && !geminiBusy,
+            ) { Text(if (ocrInstalling) "Đang OCR..." else "OCR lại bằng Tesseract") }
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        TextButton(onClick = { vm.openGeminiKeyDialog(context) }) {
+            Text("Đổi key")
         }
     }
 }
@@ -557,31 +586,74 @@ private fun prettyTitle(doc: LawDoc): String {
         .replace(Regex("\\s+"), " ").trim().ifEmpty { "Luật" }
 }
 
-/** Hộp paste kết quả Muse: paste → preview cây Điều → bấm Lưu mới ghi vào Room. */
+/** Hộp nhập key API Gemini: nhập 1 lần, lưu trên máy, bấm Lưu là gửi luôn. */
 @Composable
-private fun PasteResultDialog(vm: LawViewModel) {
-    val pasted by vm.pastedText.collectAsState()
-    val preview by vm.pastedPreview.collectAsState()
+private fun GeminiKeyDialog(vm: LawViewModel) {
+    val context = LocalContext.current
+    val draft by vm.geminiKeyDraft.collectAsState()
     AlertDialog(
-        onDismissRequest = { vm.dismissPasteDialog() },
-        title = { Text("Nhập kết quả từ Muse") },
+        onDismissRequest = { vm.dismissGeminiKeyDialog() },
+        title = { Text("Key API Gemini") },
         text = {
             Column {
                 Text(
-                    "Paste text Muse trả về vào ô dưới. App parse lại cây đề mục " +
-                        "để bạn xem trước — chỉ khi bạn bấm Lưu thì mới ghi vào máy.",
+                    "Để app tự gửi ảnh trang đang xem cho Gemini đọc hộ, cần key API " +
+                        "Gemini (miễn phí). Lấy key tại Google AI Studio " +
+                        "(aistudio.google.com → Get API key) rồi paste vào đây.\n\n" +
+                        "Key chỉ lưu trên máy bạn, app chỉ dùng để gọi API của Google. " +
+                        "Ảnh gửi đi là đúng 1 trang đang xem (không gửi cả file luật), " +
+                        "cần mạng. Đừng dùng cho trang có thông tin nhạy cảm.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = pasted,
-                    onValueChange = { vm.updatePastedText(it) },
-                    label = { Text("Paste text ở đây") },
+                    value = draft,
+                    onValueChange = { vm.updateGeminiKeyDraft(it) },
+                    label = { Text("Key API Gemini") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { vm.saveGeminiKeyAndAsk(context) },
+                enabled = draft.isNotBlank(),
+            ) { Text("Lưu key và gửi") }
+        },
+        dismissButton = {
+            TextButton(onClick = { vm.dismissGeminiKeyDialog() }) { Text("Hủy") }
+        },
+    )
+}
+
+/** Kết quả Gemini trả về: xem text + preview cây Điều → bấm Lưu mới ghi vào Room. */
+@Composable
+private fun GeminiResultDialog(vm: LawViewModel) {
+    val resultText by vm.geminiResultText.collectAsState()
+    val preview by vm.geminiPreview.collectAsState()
+    val page by vm.geminiPage.collectAsState()
+    AlertDialog(
+        onDismissRequest = { vm.dismissGeminiResultDialog() },
+        title = { Text("Kết quả từ Gemini (trang ${page ?: "?"})") },
+        text = {
+            Column {
+                Text(
+                    "Gemini đã đọc xong trang này. Kiểm tra text dưới đây — chỉ khi " +
+                        "bạn bấm Lưu thì app mới ghi vào luật (thay text của Điều đang xem).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = resultText,
+                    onValueChange = {},
+                    readOnly = true,
                     modifier = Modifier.fillMaxWidth().height(180.dp),
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                if (pasted.isNotBlank() && preview.isEmpty()) {
+                if (resultText.isNotBlank() && preview.isEmpty()) {
                     Text(
                         "Không parse được đề mục nào từ text này — kiểm tra lại định dạng Điều.",
                         color = MaterialTheme.colorScheme.error,
@@ -603,12 +675,12 @@ private fun PasteResultDialog(vm: LawViewModel) {
         },
         confirmButton = {
             Button(
-                onClick = { vm.savePasted() },
-                enabled = pasted.isNotBlank() && preview.isNotEmpty(),
-            ) { Text("Lưu") }
+                onClick = { vm.saveGeminiResult() },
+                enabled = resultText.isNotBlank() && preview.isNotEmpty(),
+            ) { Text("Lưu vào luật") }
         },
         dismissButton = {
-            TextButton(onClick = { vm.dismissPasteDialog() }) { Text("Hủy (không ghi gì)") }
+            TextButton(onClick = { vm.dismissGeminiResultDialog() }) { Text("Hủy (không ghi gì)") }
         },
     )
 }

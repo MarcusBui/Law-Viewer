@@ -249,7 +249,7 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
     }
 
     /**
-     * Tìm trang PDF chứa Điều đang chọn (để "Nhờ Muse đọc hộ" render đúng trang).
+     * Tìm trang PDF chứa Điều đang chọn (để "Hỏi Gemini" render đúng trang).
      * Tìm theo tiêu đề Điều trong text từng trang (PdfBox). Trả 0 nếu không tìm
      * thấy (file scan chưa có text / DOCX không có khái niệm trang).
      */
@@ -277,7 +277,7 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
         }
 
     /**
-     * Áp text user paste từ Muse vào luật: thay đoạn text của Điều đang chọn
+     * Áp text Gemini trả về vào luật: thay đoạn text của Điều đang chọn
      * (hoặc toàn bộ text nếu luật chưa có đề mục nào, vd file scan), parse lại
      * đề mục, trả cây mới. CHỈ thay text trong bộ nhớ/file text đã trích —
      * KHÔNG sửa file PDF/DOCX gốc. Caller (ViewModel) quyết định có gọi hàm này

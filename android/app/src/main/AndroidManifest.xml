@@ -4,6 +4,8 @@
 
     <!-- Không cần quyền đọc bộ nhớ: file được chọn qua Storage Access Framework
          (ACTION_OPEN_DOCUMENT), app chỉ giữ quyền truy cập URI đã cấp. -->
+    <!-- Cần mạng: tải dữ liệu OCR tiếng Việt lần đầu + gọi API Gemini. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application
         android:name=".LawViewerApp"
         android:allowBackup="true"
@@ -41,17 +43,5 @@
             android:exported="false"
             android:process=":crash"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
-
-        <!-- Chỉ để share ảnh 1 trang cho tính năng "Nhờ Muse đọc hộ" (MuseHelp.kt).
-             FileProvider chỉ expose thư mục cache/muse-help, không expose cả files/. -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
     </application>
 </manifest>

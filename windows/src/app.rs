@@ -13,9 +13,21 @@ use crate::{
     extract::{extract_file, extract_pdf_with_ocr_fallback, ocr_available, render_page_png, Extracted},
     model::fold_vi,
     muse_assist::{alpha_chars, apply_imported, export_prompt, needs_muse_help, preview_imported},
-    outline::{clean_lines, format_section_body, outline_from_paragraphs, parse_outline, section_lines, LawNode, OutlineLevel},
+    outline::{clean_lines, format_preamble, format_section_body, outline_from_paragraphs, parse_outline, section_lines, HeaderCell, LawNode, OutlineLevel},
 };
 use std::{collections::HashSet, fs, path::PathBuf};
+
+/// 1 ô đầu văn bản 2 cột: ô trống thì chừa 1 dòng trắng để hàng thẳng
+/// với ô còn lại (vd tiêu ngữ đứng 1 mình, cột trái trống).
+fn header_cell(ui: &mut egui::Ui, cell: &HeaderCell) {
+    if cell.text.is_empty() {
+        ui.label(" ");
+    } else if cell.bold {
+        ui.label(egui::RichText::new(&cell.text).strong());
+    } else {
+        ui.label(&cell.text);
+    }
+}
 
 pub struct LawViewerApp {
     file_name: Option<String>,
@@ -460,19 +472,40 @@ impl LawViewerApp {
                 }
                 let section = section_lines(&self.lines, &self.outline, idx);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    // Thân đã nối dòng thành đoạn (reflow) để đọc liền mạch;
-                    // egui không căn đều 2 bên được như Android nên chỉ căn
-                    // trái. Khối mở đầu thì căn giữa + in đậm như bản gốc.
-                    for para in format_section_body(&section, node.level == OutlineLevel::MoDau) {
-                        if para.center {
+                    if node.level == OutlineLevel::MoDau {
+                        // Đầu văn bản 2 cột như bản gốc: trái = cơ quan +
+                        // "Số:", phải = quốc hiệu + tiêu ngữ + ngày. Mỗi cột
+                        // là 1 cột dọc, mỗi ô căn giữa trong nửa của mình.
+                        // (egui không căn đều 2 bên được như Android nên
+                        // thân chỉ nối dòng cho liền mạch, mép phải vẫn
+                        // chưa đều được.)
+                        let pre = format_preamble(&section);
+                        ui.columns(2, |cols| {
+                            for row in &pre.header_rows {
+                                cols[0].vertical_centered(|ui| {
+                                    header_cell(ui, &row.left);
+                                });
+                                cols[1].vertical_centered(|ui| {
+                                    header_cell(ui, &row.right);
+                                });
+                            }
+                        });
+                        if !pre.type_line.is_empty() {
                             ui.vertical_centered(|ui| {
-                                if para.bold {
-                                    ui.label(egui::RichText::new(&para.text).strong());
-                                } else {
-                                    ui.label(&para.text);
-                                }
+                                ui.label(egui::RichText::new(&pre.type_line).strong());
                             });
-                        } else {
+                        }
+                        if !pre.name.is_empty() {
+                            ui.vertical_centered(|ui| {
+                                ui.label(egui::RichText::new(&pre.name).strong());
+                            });
+                        }
+                        for para in pre.body {
+                            ui.label(&para);
+                        }
+                    } else {
+                        // Thân đã nối dòng thành đoạn (reflow) để đọc liền mạch.
+                        for para in format_section_body(&section) {
                             ui.label(&para.text);
                         }
                     }
