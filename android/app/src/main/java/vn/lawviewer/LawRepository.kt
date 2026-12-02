@@ -93,16 +93,21 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
     private fun sha256(b: ByteArray) =
         MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
 
-    private fun displayName(uri: Uri): String? {
+    fun displayNameOf(uri: Uri): String? {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) return c.getString(0)
         }
         return uri.lastPathSegment?.substringAfterLast('/')
     }
 
+    /** Tìm luật đã import theo tên file — mở file từ ngoài mà đã có thì mở thẳng, không import trùng. */
+    suspend fun findByFileName(name: String): LawDoc? = withContext(Dispatchers.IO) {
+        dao.findByFileName(name)?.toDoc()
+    }
+
     suspend fun importLaw(uri: Uri): ImportResult = withContext(Dispatchers.IO) {
         try {
-            val name = displayName(uri) ?: "luat"
+            val name = displayNameOf(uri) ?: "luat"
             val ext = name.substringAfterLast('.', "").lowercase()
             if (ext != "pdf" && ext != "docx" && ext != "txt") {
                 return@withContext ImportResult.Failed("Chỉ hỗ trợ PDF, DOCX, TXT (nhận được .$ext).")

@@ -355,17 +355,23 @@ private fun OutlineList(
                 3 -> 24.dp
                 else -> 36.dp
             }
+            // Hàng đề mục khít hơn (40dp thay vì 48dp, đệm dọc 4dp thay vì
+            // 6dp) + chữ căn đều: user chê cột trái dòng cách dòng xa và
+            // cuối dòng lỏm chỏm (02/12/2026) — đề mục dài ngắt 2-3 dòng thì
+            // dòng trên kéo giãn tới mép phải, không lởm chởm nữa.
+            val rowStyle = if (node.level <= 2) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall
             Text(
                 text = node.displayTitle,
-                style = if (node.level <= 2) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                style = rowStyle.copy(lineHeight = (rowStyle.fontSize.value * 1.3f).sp),
                 fontWeight = if (node.level <= 2) FontWeight.Bold else FontWeight.Normal,
                 color = if (index == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Justify,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 40.dp)
                     .clickable { onSelect(node) }
                     .background(if (index == selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                    .padding(start = indent, top = 6.dp, bottom = 6.dp, end = 8.dp),
+                    .padding(start = indent, top = 4.dp, bottom = 4.dp, end = 8.dp),
             )
         }
     }
@@ -396,7 +402,7 @@ private fun ContentList(
             // hàng với chữ sau "1."/"a)", không tụt về lề trái.
             val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
                 fontSize = fontSize.sp,
-                lineHeight = (fontSize * 1.625f).sp,
+                lineHeight = (fontSize * 1.4f).sp,
                 fontFamily = FontFamily.Serif,
                 color = colors.text,
             )

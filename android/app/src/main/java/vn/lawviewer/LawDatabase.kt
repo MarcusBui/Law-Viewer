@@ -131,6 +131,9 @@ interface LawDao {
     @Query("SELECT * FROM laws WHERE id = :id LIMIT 1")
     suspend fun getLaw(id: String): LawEntity?
 
+    @Query("SELECT * FROM laws WHERE fileName = :name LIMIT 1")
+    suspend fun findByFileName(name: String): LawEntity?
+
     @Query("SELECT * FROM laws WHERE id = :id LIMIT 1")
     fun lawFlow(id: String): Flow<LawEntity?>
 

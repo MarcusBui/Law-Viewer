@@ -301,6 +301,33 @@ class LawViewModel(private val repo: LawRepository) : ViewModel() {
         }
     }
 
+    /**
+     * Mở file từ bên ngoài (bấm file trong trình quản lý file → chọn Law
+     * Viewer): file đã import rồi thì mở thẳng luật đó, chưa có thì import
+     * rồi mở luôn vào trình xem — không dừng ở màn hình chính.
+     */
+    fun openExternalFile(uri: Uri) {
+        viewModelScope.launch {
+            _importing.value = true
+            try {
+                val name = repo.displayNameOf(uri)
+                val existing = name?.let { repo.findByFileName(it) }
+                if (existing != null) {
+                    _toast.value = "Đã mở luật có sẵn."
+                    openLaw(existing)
+                    return@launch
+                }
+                when (val res = repo.importLaw(uri)) {
+                    is ImportResult.Done -> openLaw(res.doc)
+                    is ImportResult.ScanDetected -> _scanDetected.value = res
+                    is ImportResult.Failed -> _toast.value = res.message
+                }
+            } finally {
+                _importing.value = false
+            }
+        }
+    }
+
     /** User đồng ý bật OCR cho file scan: chuẩn bị engine rồi OCR từng trang. */
     fun enableOcrForScan(context: Context) {
         val scan = _scanDetected.value ?: return

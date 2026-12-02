@@ -1,5 +1,6 @@
 package vn.lawviewer
 
+import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -13,7 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.material3.MaterialTheme
 
 /**
@@ -21,6 +22,9 @@ import androidx.compose.material3.MaterialTheme
  * User đã chốt: Law Viewer không cần khóa (giống PB434 mở tự do).
  */
 class MainActivity : ComponentActivity() {
+    private lateinit var repo: LawRepository
+    private lateinit var vm: LawViewModel
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Bắt mọi lỗi crash chưa xử lý (kể cả lỗi lúc vẽ Compose / mở Room /
@@ -29,16 +33,32 @@ class MainActivity : ComponentActivity() {
         // thì chỉ thấy thông báo chung "Ứng dụng có lỗi" và phải đoán mò.
         // CrashActivity chạy process :crash nên không cài lại handler ở đó.
         installCrashHandler(applicationContext)
+        repo = LawRepository(applicationContext, LawDatabase.get(applicationContext))
+        vm = ViewModelProvider(this, LawViewModelFactory(repo))[LawViewModel::class.java]
         setContent {
             LawViewerTheme {
-                val context = LocalContext.current
-                val repo = androidx.compose.runtime.remember {
-                    LawRepository(context, LawDatabase.get(context))
-                }
-                val vm: LawViewModel = viewModel(factory = LawViewModelFactory(repo))
                 Surface(color = MaterialTheme.colorScheme.background) { AppRoot(vm) }
             }
         }
+        handleOpenIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOpenIntent(intent)
+    }
+
+    /**
+     * Mở file từ bên ngoài (ACTION_VIEW — user bấm file trong trình quản lý
+     * file rồi chọn Law Viewer, 02/12/2026): import (hoặc mở thẳng nếu đã
+     * có) rồi vào trình xem luôn. App đang mở thì intent tới đây qua
+     * onNewIntent (launchMode singleTop) thay vì tạo activity mới.
+     */
+    private fun handleOpenIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        vm.openExternalFile(uri)
     }
 }
 
