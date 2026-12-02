@@ -2,7 +2,9 @@ package vn.lawviewer
 
 import android.util.Base64
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import org.json.JSONObject
 
@@ -20,14 +22,19 @@ import org.json.JSONObject
  *   (giống luồng paste cũ, xem LawViewModel.saveGeminiResult).
  * - Model mặc định: gemini-3.8-flash (Google dặn dùng model này thay cho
  *   gemini-2.0-flash đã tắt — xem lỗi 404 ngày 02/12/2026; model nhanh,
- *   đọc được ảnh + tiếng Việt).
+ *   đọc được ảnh + tiếng Việt). Model dự phòng khi model chính quá tải
+ *   hoặc trả lời quá chậm: gemini-3.5-flash-lite (bản Lite nhanh, rẻ,
+ *   chuyên xử lý lượng lớn — Google dùng nó thay cho 2.5-flash).
  * - Không thêm thư viện nào: HttpURLConnection (đã dùng ở TesseractOcrEngine)
  *   + org.json (có sẵn trên Android).
  */
 
 const val GEMINI_MODEL = "gemini-3.8-flash"
-private const val GEMINI_API_URL =
-    "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent"
+/** Model dự phòng khi model chính quá tải hoặc trả lời quá chậm. */
+const val GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+
+private fun geminiApiUrl(model: String) =
+    "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
 
 /** Prompt gửi kèm ảnh — hướng dẫn Gemini trả text mà OutlineParser dùng lại được. */
 fun geminiPrompt(docTitle: String, pageNumber: Int): String = """
@@ -51,9 +58,11 @@ object GeminiClient {
      * Gọi API Gemini với ảnh PNG 1 trang + prompt. Trả text Gemini đọc
      * được, hoặc lỗi tiếng Việt (key sai, hết quota, mất mạng...).
      * Gọi từ luồng IO (hàm này chặn luồng gọi).
-     * Lỗi 503 (quá tải) / 429 (hết lượt) là tạm thời — tự thử lại tối đa
-     * 3 lần, nghỉ 5s rồi 15s giữa các lần, đúng như Google dặn
-     * "try again later" (gặp lỗi này ngày 02/12/2026 với gemini-3.8-flash).
+     * Lỗi tạm thời (503 quá tải / 429 hết lượt / hết thời gian chờ) thì tự
+     * thử lại: mỗi model tối đa 2 lần, nghỉ 5s giữa các lần. Hết lượt thử
+     * ở model chính thì chuyển sang model dự phòng gemini-3.5-flash-lite
+     * (gặp 503 rồi time-out với 3.8-flash ngày 02/12/2026 — model này vừa
+     * nhận hết lưu lượng của 2.5-pro nên hay quá tải).
      */
     fun askGemini(apiKey: String, pngFile: File, docTitle: String, pageNumber: Int): Result<String> {
         return try {
@@ -73,34 +82,46 @@ object GeminiClient {
                 })
             }
             val bodyBytes = body.toString().toByteArray(Charsets.UTF_8)
-            var lastCode = 0
-            var lastText = ""
-            for (attempt in 1..3) {
-                val (code, text) = postOnce(apiKey, bodyBytes)
-                lastCode = code
-                lastText = text
-                if (code == HttpURLConnection.HTTP_OK) {
-                    return parseGeminiResponse(text)
+            var lastErrorMsg: String? = null
+            for (model in listOf(GEMINI_MODEL, GEMINI_FALLBACK_MODEL)) {
+                for (attempt in 1..2) {
+                    var retryable = false
+                    try {
+                        val (code, text) = postOnce(apiKey, model, bodyBytes)
+                        if (code == HttpURLConnection.HTTP_OK) {
+                            return parseGeminiResponse(text)
+                        }
+                        if (code == 503 || code == 429) {
+                            lastErrorMsg = geminiErrorMessage(code, text)
+                            retryable = true
+                        } else {
+                            // 400/401/403...: lỗi hẳn (key sai, model sai...), không thử lại.
+                            return Result.failure(Exception(geminiErrorMessage(code, text)))
+                        }
+                    } catch (e: SocketTimeoutException) {
+                        lastErrorMsg = "Gemini trả lời quá chậm (hết 60 giây chờ)."
+                        retryable = true
+                    } catch (e: IOException) {
+                        lastErrorMsg = e.message ?: "Không gọi được Gemini (kiểm tra mạng)."
+                        retryable = true
+                    }
+                    if (!retryable) break
+                    if (attempt < 2) Thread.sleep(5_000L)
                 }
-                if ((code == 503 || code == 429) && attempt < 3) {
-                    Thread.sleep(if (attempt == 1) 5_000L else 15_000L)
-                    continue
-                }
-                return Result.failure(Exception(geminiErrorMessage(code, text)))
             }
-            Result.failure(Exception(geminiErrorMessage(lastCode, lastText)))
+            Result.failure(Exception(lastErrorMsg ?: "Không gọi được Gemini."))
         } catch (e: Exception) {
             Result.failure(Exception(e.message ?: "Không gọi được Gemini (kiểm tra mạng)."))
         }
     }
 
     /** Một lần POST tới API Gemini — trả mã HTTP + nội dung trả về. */
-    private fun postOnce(apiKey: String, bodyBytes: ByteArray): Pair<Int, String> {
-        val conn = (URL("$GEMINI_API_URL?key=$apiKey").openConnection() as HttpURLConnection).apply {
+    private fun postOnce(apiKey: String, model: String, bodyBytes: ByteArray): Pair<Int, String> {
+        val conn = (URL("${geminiApiUrl(model)}?key=$apiKey").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json")
-            connectTimeout = 30_000
-            readTimeout = 120_000
+            connectTimeout = 20_000
+            readTimeout = 60_000
             doOutput = true
         }
         conn.outputStream.use { it.write(bodyBytes) }
@@ -151,7 +172,7 @@ object GeminiClient {
         return when (code) {
             400, 401, 403 -> "Key Gemini không đúng hoặc chưa bật API. Kiểm tra lại key (bấm \"Đổi key\")."
             429 -> "Gemini báo hết lượt (quota). Đợi một lúc rồi thử lại."
-            503 -> "Gemini đang quá tải, app đã thử lại 3 lần vẫn chưa được. Đợi ít phút rồi bấm lại nhé."
+            503 -> "Gemini đang quá tải. Đợi ít phút rồi bấm lại nhé."
             else -> if (apiMsg.isNotEmpty()) "Gemini báo lỗi (mã $code): $apiMsg"
             else "Gemini báo lỗi (mã $code)."
         }
