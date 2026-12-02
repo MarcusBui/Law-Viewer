@@ -18,12 +18,14 @@ import org.json.JSONObject
  * - Cần mạng. Kết quả Gemini trả về là text thường — app parse lại bằng
  *   OutlineParser và chỉ ghi vào Room khi user xem preview rồi bấm Lưu
  *   (giống luồng paste cũ, xem LawViewModel.saveGeminiResult).
- * - Model mặc định: gemini-2.0-flash (nhanh, đọc được ảnh + tiếng Việt).
+ * - Model mặc định: gemini-3.8-flash (Google dặn dùng model này thay cho
+ *   gemini-2.0-flash đã tắt — xem lỗi 404 ngày 02/12/2026; model nhanh,
+ *   đọc được ảnh + tiếng Việt).
  * - Không thêm thư viện nào: HttpURLConnection (đã dùng ở TesseractOcrEngine)
  *   + org.json (có sẵn trên Android).
  */
 
-const val GEMINI_MODEL = "gemini-2.0-flash"
+const val GEMINI_MODEL = "gemini-3.8-flash"
 private const val GEMINI_API_URL =
     "https://generativelanguage.googleapis.com/v1beta/models/$GEMINI_MODEL:generateContent"
 
