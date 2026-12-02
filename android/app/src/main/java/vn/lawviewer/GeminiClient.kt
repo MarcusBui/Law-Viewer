@@ -51,6 +51,9 @@ object GeminiClient {
      * Gọi API Gemini với ảnh PNG 1 trang + prompt. Trả text Gemini đọc
      * được, hoặc lỗi tiếng Việt (key sai, hết quota, mất mạng...).
      * Gọi từ luồng IO (hàm này chặn luồng gọi).
+     * Lỗi 503 (quá tải) / 429 (hết lượt) là tạm thời — tự thử lại tối đa
+     * 3 lần, nghỉ 5s rồi 15s giữa các lần, đúng như Google dặn
+     * "try again later" (gặp lỗi này ngày 02/12/2026 với gemini-3.8-flash).
      */
     fun askGemini(apiKey: String, pngFile: File, docTitle: String, pageNumber: Int): Result<String> {
         return try {
@@ -69,28 +72,46 @@ object GeminiClient {
                     put("maxOutputTokens", 8192)
                 })
             }
-            val conn = (URL("$GEMINI_API_URL?key=$apiKey").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                setRequestProperty("Content-Type", "application/json")
-                connectTimeout = 30_000
-                readTimeout = 120_000
-                doOutput = true
-            }
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val text = if (code == HttpURLConnection.HTTP_OK) {
-                conn.inputStream.bufferedReader().use { it.readText() }
-            } else {
-                conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-            }
-            conn.disconnect()
-            if (code != HttpURLConnection.HTTP_OK) {
+            val bodyBytes = body.toString().toByteArray(Charsets.UTF_8)
+            var lastCode = 0
+            var lastText = ""
+            for (attempt in 1..3) {
+                val (code, text) = postOnce(apiKey, bodyBytes)
+                lastCode = code
+                lastText = text
+                if (code == HttpURLConnection.HTTP_OK) {
+                    return parseGeminiResponse(text)
+                }
+                if ((code == 503 || code == 429) && attempt < 3) {
+                    Thread.sleep(if (attempt == 1) 5_000L else 15_000L)
+                    continue
+                }
                 return Result.failure(Exception(geminiErrorMessage(code, text)))
             }
-            parseGeminiResponse(text)
+            Result.failure(Exception(geminiErrorMessage(lastCode, lastText)))
         } catch (e: Exception) {
             Result.failure(Exception(e.message ?: "Không gọi được Gemini (kiểm tra mạng)."))
         }
+    }
+
+    /** Một lần POST tới API Gemini — trả mã HTTP + nội dung trả về. */
+    private fun postOnce(apiKey: String, bodyBytes: ByteArray): Pair<Int, String> {
+        val conn = (URL("$GEMINI_API_URL?key=$apiKey").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json")
+            connectTimeout = 30_000
+            readTimeout = 120_000
+            doOutput = true
+        }
+        conn.outputStream.use { it.write(bodyBytes) }
+        val code = conn.responseCode
+        val text = if (code == HttpURLConnection.HTTP_OK) {
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } else {
+            conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+        }
+        conn.disconnect()
+        return code to text
     }
 
     /**
@@ -130,6 +151,7 @@ object GeminiClient {
         return when (code) {
             400, 401, 403 -> "Key Gemini không đúng hoặc chưa bật API. Kiểm tra lại key (bấm \"Đổi key\")."
             429 -> "Gemini báo hết lượt (quota). Đợi một lúc rồi thử lại."
+            503 -> "Gemini đang quá tải, app đã thử lại 3 lần vẫn chưa được. Đợi ít phút rồi bấm lại nhé."
             else -> if (apiMsg.isNotEmpty()) "Gemini báo lỗi (mã $code): $apiMsg"
             else "Gemini báo lỗi (mã $code)."
         }
