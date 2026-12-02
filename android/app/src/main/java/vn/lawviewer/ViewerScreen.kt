@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -413,19 +414,29 @@ private fun ContentList(
             }
             // Tiêu đề in đậm 1 lần duy nhất: thân Điều đã bỏ dòng tiêu đề
             // (OutlineParser.sectionBodies) nên không còn lặp 2 lần nữa.
-            Text(
-                section.node.displayTitle,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = (fontSize + 2).sp,
-                    lineHeight = ((fontSize + 2) * 1.33f).sp,
-                    color = colors.text,
-                ),
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            // Thân văn bản: serif, cỡ chữ theo chế độ đọc (15/16/18), căn đều.
+            // Phần mở đầu (level 0) KHÔNG hiện tiêu đề "Mở đầu" trong nội
+            // dung — trong cây đề mục ghi "Mở đầu" là đủ, thân bắt đầu luôn
+            // bằng quốc hiệu, tiêu ngữ (góp ý user 02/12/2026).
+            if (section.node.level != 0) {
+                Text(
+                    section.node.displayTitle,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = (fontSize + 2).sp,
+                        lineHeight = ((fontSize + 2) * 1.33f).sp,
+                        color = colors.text,
+                    ),
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+            // Thân văn bản: serif, cỡ chữ theo chế độ đọc (15/16/18).
+            // Các dòng PDF đã nối thành đoạn (reflow) rồi mới căn đều — nếu
+            // không nối, mỗi dòng PDF là 1 đoạn riêng thì Justify không kéo
+            // giãn được gì, mép phải vẫn lởm chởm dòng ngắn dòng dài.
             // Khoản/Điểm thụt đầu dòng treo như bản gốc: dòng nối tiếp thẳng
             // hàng với chữ sau "1."/"a)", không tụt về lề trái.
-            val annotatedBody = remember(section.body) { buildBodyAnnotated(section.body) }
+            val annotatedBody = remember(section.body, section.node.level) {
+                buildBodyAnnotated(section.body, section.node.level == 0)
+            }
             Text(
                 annotatedBody,
                 style = MaterialTheme.typography.bodyLarge.copy(
@@ -450,30 +461,37 @@ private fun ContentList(
 }
 
 /**
- * Thân Điều thành AnnotatedString với thụt đầu dòng treo như bản gốc:
- * - Khoản ("1. ..."): dòng đầu ở lề, dòng nối thụt 24sp (thẳng hàng với chữ
- *   sau "1.").
- * - Điểm ("a) ..."): dòng đầu thụt 24sp, dòng nối thụt 48sp (thẳng hàng với
- *   chữ sau "a)").
- * - Đoạn thường: không thụt.
+ * Thân Điều thành AnnotatedString — mỗi đoạn 1 ParagraphStyle:
+ * - Thân: căn đều 2 bên (Justify) + thụt đầu dòng treo cho Khoản ("1. ...":
+ *   dòng đầu ở lề, dòng nối thụt 24sp) và Điểm ("a) ...": dòng đầu thụt
+ *   24sp, dòng nối thụt 48sp).
+ * - Khối mở đầu: quốc hiệu, tiêu ngữ, loại + tên văn bản thì căn giữa và
+ *   in đậm như bản gốc; phần "Căn cứ..." thì căn đều như thân Điều.
+ * - Các dòng PDF đã nối thành đoạn trước (TextClean.formatSectionBody) nên
+ *   Justify mới kéo giãn đúng các dòng chưa hết câu; dòng hết câu (".")
+ *   là dòng cuối đoạn nên được xuống dòng ngắn như thường.
  */
-private fun buildBodyAnnotated(body: String): AnnotatedString {
+private fun buildBodyAnnotated(body: String, isPreamble: Boolean): AnnotatedString {
     return buildAnnotatedString {
-        val lines = body.lines()
-        lines.forEachIndexed { idx, line ->
+        val paragraphs = formatSectionBody(body, isPreamble)
+        paragraphs.forEachIndexed { idx, para ->
             val indent = when {
-                Regex("""^\d+\.\s""").containsMatchIn(line) ->
+                para.center -> null
+                isKhoanStart(para.text) ->
                     TextIndent(firstLine = 0.sp, restLine = 24.sp)
-                Regex("""^[a-z]\)\s""").containsMatchIn(line) ->
+                isDiemStart(para.text) ->
                     TextIndent(firstLine = 24.sp, restLine = 48.sp)
                 else -> null
             }
-            if (indent != null) {
-                withStyle(ParagraphStyle(textIndent = indent)) { append(line) }
-            } else {
-                append(line)
+            val align = if (para.center) TextAlign.Center else TextAlign.Justify
+            withStyle(ParagraphStyle(textAlign = align, textIndent = indent)) {
+                if (para.bold) {
+                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(para.text) }
+                } else {
+                    append(para.text)
+                }
             }
-            if (idx < lines.lastIndex) append("\n")
+            if (idx < paragraphs.lastIndex) append("\n")
         }
     }
 }

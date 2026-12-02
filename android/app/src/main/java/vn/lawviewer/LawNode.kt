@@ -4,7 +4,7 @@ package vn.lawviewer
  * Một nút trong cây đề mục của một bộ luật.
  * Giống hệt logic bên Windows (shared/parser-spec): cùng tên field, cùng cấp.
  *
- * level: 0 = Lời mở đầu (quốc hiệu, tiêu ngữ, số, ngày, tên văn bản),
+ * level: 0 = Mở đầu (quốc hiệu, tiêu ngữ, số, ngày, tên văn bản),
  * 1 = Phần, 2 = Chương, 3 = Mục, 4 = Điều.
  * Khoản (1., 2., ...) và Điểm (a), b), ...) KHÔNG làm nút cây — chúng nằm
  * trong thân của Điều, để cây không bị loãng (một bộ luật ~300 Điều đã đủ dài).
@@ -33,10 +33,12 @@ data class LawNode(
      * Sửa lỗi trích text trong tiêu đề đã lưu (luật import trước bản sửa vẫn
      * hiển thị sạch mà không cần import lại): dấu chấm dưới bị trích thành
      * "•" rời, âm tiết bị tách ("v ề" → "về"), chữ cái đầu viết thường
-     * ("về..." → "Về...").
+     * ("về..." → "Về..."). Nút mở đầu cũ tên "Lời mở đầu" thì đổi thành
+     * "Mở đầu" (góp ý user 02/12/2026: trong cây đề mục chỉ cần ghi "Mở đầu").
      */
     fun cleaned(): LawNode {
         var t = title
+        if (level == 0 && t.trim() == "Lời mở đầu") t = "Mở đầu"
         if (t.contains('•')) t = repairDotBelow(t)
         t = repairSplitSyllable(t)
         t = capitalizeTitle(t)

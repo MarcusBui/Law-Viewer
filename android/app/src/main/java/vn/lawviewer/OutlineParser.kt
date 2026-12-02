@@ -140,7 +140,7 @@ object OutlineParser {
     /**
      * Parse toàn bộ text thành cây đề mục, giữ nguyên thứ tự xuất hiện.
      * Chỉ trả Phần/Chương/Mục/Điều (level 1–4) + phần mở đầu (level 0,
-     * "Lời mở đầu"); Khoản/Điểm nằm trong thân Điều.
+     * "Mở đầu"); Khoản/Điểm nằm trong thân Điều.
      *
      * Phần mở đầu = text trước nút đầu tiên (quốc hiệu, tiêu ngữ, cơ quan,
      * số hiệu, ngày, tên văn bản) — trước đây bị bỏ hẳn nên viewer mất quốc
@@ -236,7 +236,7 @@ object OutlineParser {
             val firstLine = nodes[0].lineNo.coerceAtMost(lines.size)
             val hasContent = lines.subList(0, firstLine).any { !isPreambleJunk(it) }
             if (hasContent) {
-                nodes.add(0, LawNode(level = 0, number = "", title = "Lời mở đầu", lineNo = 0))
+                nodes.add(0, LawNode(level = 0, number = "", title = "Mở đầu", lineNo = 0))
             }
         }
         // Viết hoa chữ cái đầu tiêu đề ("về..." → "Về..."), giữ giống hệt bản

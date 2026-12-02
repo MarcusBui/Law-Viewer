@@ -34,7 +34,7 @@ class OutlineParserTest {
         assertEquals(6, nodes.size)
         // Nút đầu là phần mở đầu (quốc hiệu, tiêu ngữ, số, ngày, tên văn bản).
         assertEquals(0, nodes[0].level)
-        assertEquals("Lời mở đầu", nodes[0].title)
+        assertEquals("Mở đầu", nodes[0].title)
         assertEquals(1, nodes.count { it.level == 1 })
         assertEquals(1, nodes.count { it.level == 2 })
         assertEquals(3, nodes.count { it.level == 4 })
@@ -86,7 +86,7 @@ class OutlineParserTest {
         // Đầu văn bản là phần mở đầu (level 0), không phải đề mục Phần/Chương.
         assertEquals(2, nodes.size)
         assertEquals(0, nodes[0].level)
-        assertEquals("Lời mở đầu", nodes[0].title)
+        assertEquals("Mở đầu", nodes[0].title)
         assertEquals(4, nodes[1].level)
         assertEquals("1", nodes[1].number)
     }
@@ -239,5 +239,159 @@ class OutlineParserTest {
         // "•" không đi sau nguyên âm thì giữ nguyên (bullet đầu dòng, phân cách).
         assertEquals("• Nội dung\n• Mục khác", repairDotBelow("• Nội dung\n• Mục khác"))
         assertEquals("a • b", repairDotBelow("a • b"))
+    }
+
+    @Test
+    fun reflowBodyLines_joinsMidSentenceLines() {
+        // Góp ý user 02/12/2026: dòng chưa hết câu thì nối lại thành 1 đoạn để
+        // viewer căn đều được; dòng hết câu (".", ";") thì xuống dòng.
+        assertEquals(
+            listOf(
+                "Hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự.",
+                "Căn cứ Luật Tổ chức Tòa án nhân dân số 34/2024/QH15;",
+            ),
+            reflowBodyLines(
+                listOf(
+                    "Hướng dẫn áp dụng các tình tiết",
+                    "giảm nhẹ trách nhiệm hình sự.",
+                    "Căn cứ Luật Tổ chức",
+                    "Tòa án nhân dân số 34/2024/QH15;",
+                ),
+            ),
+        )
+        // Dòng trống ngắt đoạn; dòng ngắt bằng "-" nối liền không thêm trắng.
+        assertEquals(
+            listOf("Luật số 81/2024-2025 có hiệu lực.", "Đoạn mới."),
+            reflowBodyLines(listOf("Luật số 81/2024-", "2025 có hiệu lực.", "", "Đoạn mới.")),
+        )
+    }
+
+    @Test
+    fun reflowBodyLines_keepsKhoanDiemSeparate() {
+        assertEquals(
+            listOf(
+                "1. Người phạm tội đã ngăn chặn hoặc làm giảm bớt tác hại của tội phạm.",
+                "2. Người phạm tội là người có công với Nhà nước.",
+                "a) Đã tự thú;",
+                "b) Đã ăn năn hối cải.",
+            ),
+            reflowBodyLines(
+                listOf(
+                    "1. Người phạm tội đã ngăn chặn",
+                    "hoặc làm giảm bớt tác hại của tội phạm.",
+                    "2. Người phạm tội là người có công",
+                    "với Nhà nước.",
+                    "a) Đã tự thú;",
+                    "b) Đã ăn năn hối cải.",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun formatPreambleBody_nq04Header() {
+        // Nghị quyết 04/2025/NQ-HĐTP: đầu văn bản trích gộp 2 cột thành 1 dòng
+        // ("HỘI ĐỒNG THẨM PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM") — phải
+        // tách ra và căn giữa từng dòng như bản gốc.
+        val body = """
+            HỘI ĐỒNG THẨM PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
+            TÒA ÁN NHÂN DÂN TỐI CAO Độc lập - Tự do - Hạnh phúc
+            Số: 04/2025/NQ-HĐTP Hà Nội, ngày 30 tháng 9 năm 2025
+            NGHỊ QUYẾT
+            Hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng
+            trách nhiệm hình sự quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự
+            Căn cứ Luật Tổ chức Tòa án nhân dân số 34/2024/QH15 đã được sửa đổi,
+            bổ sung một số điều theo Luật số 81/2025/QH15;
+            Để áp dụng đúng và thống nhất quy định tại Điều 51 và Điều 52 của Bộ luật
+            Hình sự số 100/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số
+            12/2017/QH14, Luật số 59/2024/QH15 và Luật số 86/2025/QH15;
+            Sau khi có ý kiến của Viện trưởng Viện kiểm sát nhân dân tối cao và Bộ trưởng
+            Bộ Tư pháp;
+            Hội đồng Thẩm phán Tòa án nhân dân tối cao ban hành Nghị quyết hướng dẫn
+            áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng
+            trách nhiệm hình sự.
+        """.trimIndent()
+        val paras = formatPreambleBody(body.lines())
+        val expected = listOf(
+            BodyParagraph("HỘI ĐỒNG THẨM PHÁN", center = true, bold = true),
+            BodyParagraph("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", center = true, bold = true),
+            BodyParagraph("TÒA ÁN NHÂN DÂN TỐI CAO", center = true, bold = true),
+            BodyParagraph("Độc lập - Tự do - Hạnh phúc", center = true, bold = true),
+            BodyParagraph("Số: 04/2025/NQ-HĐTP", center = true, bold = false),
+            BodyParagraph("Hà Nội, ngày 30 tháng 9 năm 2025", center = true, bold = false),
+            BodyParagraph("NGHỊ QUYẾT", center = true, bold = true),
+            BodyParagraph(
+                "Hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự",
+                center = true, bold = true,
+            ),
+            BodyParagraph(
+                "Căn cứ Luật Tổ chức Tòa án nhân dân số 34/2024/QH15 đã được sửa đổi, bổ sung một số điều theo Luật số 81/2025/QH15;",
+                center = false, bold = false,
+            ),
+            BodyParagraph(
+                "Để áp dụng đúng và thống nhất quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự số 100/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 12/2017/QH14, Luật số 59/2024/QH15 và Luật số 86/2025/QH15;",
+                center = false, bold = false,
+            ),
+            BodyParagraph(
+                "Sau khi có ý kiến của Viện trưởng Viện kiểm sát nhân dân tối cao và Bộ trưởng Bộ Tư pháp;",
+                center = false, bold = false,
+            ),
+            BodyParagraph(
+                "Hội đồng Thẩm phán Tòa án nhân dân tối cao ban hành Nghị quyết hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự.",
+                center = false, bold = false,
+            ),
+        )
+        assertEquals(expected, paras)
+    }
+
+    @Test
+    fun formatPreambleBody_noDocType_keepsBodyOnly() {
+        // Không nhận ra loại văn bản thì không căn giữa gì cả, chỉ nối dòng.
+        val paras = formatPreambleBody(
+            listOf("Dòng đầu chưa hết", "câu nên nối lại.", "Dòng sau."),
+        )
+        assertEquals(
+            listOf(
+                BodyParagraph("Dòng đầu chưa hết câu nên nối lại."),
+                BodyParagraph("Dòng sau."),
+            ),
+            paras,
+        )
+    }
+
+    @Test
+    fun formatPreambleBody_blhsTypeAndNameOnOneLine() {
+        // VBHN 01/VBHN-VPQH: loại + tên văn bản chung 1 dòng "BỘ LUẬT HÌNH SỰ"
+        // — dòng đó vẫn phải căn giữa, đậm như dòng loại văn bản.
+        val paras = formatPreambleBody(
+            listOf(
+                "VĂN PHÒNG QUỐC HỘI",
+                "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
+                "Độc lập - Tự do - Hạnh phúc",
+                "Số: 01/VBHN-VPQH",
+                "Hà Nội, ngày 10 tháng 07 năm 2017",
+                "BỘ LUẬT HÌNH SỰ",
+            ),
+        )
+        assertEquals(
+            listOf(
+                BodyParagraph("VĂN PHÒNG QUỐC HỘI", center = true, bold = true),
+                BodyParagraph("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", center = true, bold = true),
+                BodyParagraph("Độc lập - Tự do - Hạnh phúc", center = true, bold = true),
+                BodyParagraph("Số: 01/VBHN-VPQH", center = true, bold = false),
+                BodyParagraph("Hà Nội, ngày 10 tháng 07 năm 2017", center = true, bold = false),
+                BodyParagraph("BỘ LUẬT HÌNH SỰ", center = true, bold = true),
+            ),
+            paras,
+        )
+    }
+
+    @Test
+    fun cleaned_renamesOldPreambleTitle() {
+        // Nút mở đầu import trước bản sửa tên "Lời mở đầu" — hiển thị lại
+        // thành "Mở đầu" mà không cần import lại (góp ý user 02/12/2026).
+        val cached = LawNode(level = 0, number = "", title = "Lời mở đầu", lineNo = 0)
+        assertEquals("Mở đầu", cached.cleaned().title)
+        assertEquals("Mở đầu", cached.cleaned().displayTitle)
     }
 }

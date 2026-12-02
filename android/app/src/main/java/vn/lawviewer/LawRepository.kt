@@ -169,7 +169,7 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
                     } else {
                         regexNodes
                     }
-                    // Bookmark không có nút "Lời mở đầu" — giữ lại nút mở đầu
+                    // Bookmark không có nút "Mở đầu" — giữ lại nút mở đầu
                     // từ regex để viewer vẫn hiện quốc hiệu, tiêu ngữ.
                     val preamble = regexNodes.firstOrNull { it.level == 0 }
                     if (preamble != null && nodes.none { it.level == 0 }) {

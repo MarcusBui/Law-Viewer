@@ -13,7 +13,7 @@ use crate::{
     extract::{extract_file, extract_pdf_with_ocr_fallback, ocr_available, render_page_png, Extracted},
     model::fold_vi,
     muse_assist::{alpha_chars, apply_imported, export_prompt, needs_muse_help, preview_imported},
-    outline::{clean_lines, outline_from_paragraphs, parse_outline, section_lines, LawNode, OutlineLevel},
+    outline::{clean_lines, format_section_body, outline_from_paragraphs, parse_outline, section_lines, LawNode, OutlineLevel},
 };
 use std::{collections::HashSet, fs, path::PathBuf};
 
@@ -451,12 +451,30 @@ impl LawViewerApp {
         match self.selected {
             Some(idx) if idx < self.outline.len() => {
                 let node = self.outline[idx].clone();
-                ui.heading(node.display());
-                ui.separator();
+                // Phần mở đầu không hiện tiêu đề "Mở đầu" trong nội dung —
+                // trong cây đề mục ghi "Mở đầu" là đủ, thân bắt đầu luôn
+                // bằng quốc hiệu, tiêu ngữ (góp ý user 02/12/2026).
+                if node.level != OutlineLevel::MoDau {
+                    ui.heading(node.display());
+                    ui.separator();
+                }
                 let section = section_lines(&self.lines, &self.outline, idx);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    for line in section {
-                        ui.label(line);
+                    // Thân đã nối dòng thành đoạn (reflow) để đọc liền mạch;
+                    // egui không căn đều 2 bên được như Android nên chỉ căn
+                    // trái. Khối mở đầu thì căn giữa + in đậm như bản gốc.
+                    for para in format_section_body(&section, node.level == OutlineLevel::MoDau) {
+                        if para.center {
+                            ui.vertical_centered(|ui| {
+                                if para.bold {
+                                    ui.label(egui::RichText::new(&para.text).strong());
+                                } else {
+                                    ui.label(&para.text);
+                                }
+                            });
+                        } else {
+                            ui.label(&para.text);
+                        }
                     }
                 });
             }

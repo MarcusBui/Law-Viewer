@@ -24,7 +24,7 @@ pub enum OutlineLevel {
     Diem = 5,
     /// Phần mở đầu: quốc hiệu, tiêu ngữ, cơ quan, số hiệu, ngày, tên văn
     /// bản — không phải cấp trong hệ thống Phần/Chương/Mục/Điều nên đứng
-    /// riêng (giữ giống bản Android: level 0, nút "Lời mở đầu").
+    /// riêng (giữ giống bản Android: level 0, nút "Mở đầu").
     MoDau = 6,
 }
 
@@ -344,7 +344,7 @@ fn finalize_nodes(nodes: &mut Vec<LawNode>, lines: &[String]) {
                 LawNode {
                     level: OutlineLevel::MoDau,
                     number: String::new(),
-                    title: "Lời mở đầu".to_string(),
+                    title: "Mở đầu".to_string(),
                     line_no: 0,
                 },
             );
@@ -668,6 +668,253 @@ pub fn section_lines(lines: &[String], nodes: &[LawNode], idx: usize) -> Vec<Str
     kept[drop..].to_vec()
 }
 
+// ---------------------------------------------------------------------------
+// Nối dòng + căn chỉnh thân văn bản (góp ý user 02/12/2026)
+// ---------------------------------------------------------------------------
+
+/// Một đoạn văn đã nối dòng, sẵn để hiển thị.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyParagraph {
+    pub text: String,
+    /// Căn giữa (khối mở đầu: quốc hiệu, tiêu ngữ, tên văn bản...).
+    pub center: bool,
+    /// In đậm (khối mở đầu). Thân văn bản không đậm.
+    pub bold: bool,
+}
+
+fn is_khoan_start(line: &str) -> bool {
+    rx!(r"^\d+\.\s").is_match(line)
+}
+
+fn is_diem_start(line: &str) -> bool {
+    rx!(r"^[a-z]\)\s").is_match(line)
+}
+
+/// Dòng kết thúc câu/đoạn: hết câu ".", hết mệnh đề ";", hết ý ":"...
+fn ends_sentence(s: &str) -> bool {
+    rx!(r#"[.!?;:…]["”')\]]?\s*$"#).is_match(s)
+}
+
+/// Nối các dòng PDF thành đoạn văn để hiển thị liền mạch.
+///
+/// Vấn đề (thấy ở Nghị quyết 04/2025, 02/12/2026): mỗi dòng PDF là 1 đoạn
+/// riêng nên viewer không căn đều được — dòng cuối của mỗi đoạn không kéo
+/// giãn, mép phải lởm chởm dòng ngắn dòng dài. Chỉ khi nối các dòng giữa
+/// câu lại thành 1 đoạn thì viewer mới ngắt dòng theo chiều rộng màn hình
+/// và kéo giãn các dòng chưa hết câu cho đều nhau (dòng hết câu với "."
+/// thì được xuống dòng ngắn, đúng như user mô tả).
+///
+/// Quy tắc nối: dòng mới là Khoản ("1.") / Điểm ("a)") thì bắt đầu đoạn mới;
+/// dòng trước kết thúc câu (".", ";", ":", "!", "?", "…") thì đoạn mới;
+/// dòng trống thì ngắt đoạn. Dòng bị ngắt bằng "-" ở cuối (vd "2024-"
+/// + "2025") thì nối liền không thêm trắng, còn lại nối bằng 1 trắng.
+/// Giữ giống hệt bản Android (TextClean.kt).
+pub fn reflow_body_lines(lines: &[String]) -> Vec<String> {
+    let mut paras: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut flush = |cur: &mut String, paras: &mut Vec<String>| {
+        if !cur.trim().is_empty() {
+            paras.push(cur.trim().to_string());
+        }
+        cur.clear();
+    };
+    for raw in lines {
+        let line = raw.trim();
+        if line.is_empty() {
+            flush(&mut cur, &mut paras);
+            continue;
+        }
+        let starts_new = is_khoan_start(line) || is_diem_start(line);
+        if !cur.trim().is_empty() && (starts_new || ends_sentence(&cur)) {
+            flush(&mut cur, &mut paras);
+        }
+        if cur.is_empty() {
+            cur.push_str(line);
+        } else if cur.ends_with('-') {
+            cur.push_str(line);
+        } else {
+            cur.push(' ');
+            cur.push_str(line);
+        }
+    }
+    flush(&mut cur, &mut paras);
+    paras
+}
+
+/// Loại văn bản in hoa ở đầu phần mở đầu ("NGHỊ QUYẾT", "THÔNG TƯ"...).
+const DOC_TYPES: &[&str] = &[
+    "nghi quyet",
+    "nghi quyet lien tich",
+    "thong tu",
+    "thong tu lien tich",
+    "quyet dinh",
+    "chi thi",
+    "luat",
+    "bo luat",
+    "nghi dinh",
+    "phap lenh",
+    "hien phap",
+    "lenh",
+];
+
+fn fold_flat(s: &str) -> String {
+    fold_vi(s.trim())
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn is_doc_type_line(line: &str) -> bool {
+    // Khớp cả khi loại + tên văn bản chung 1 dòng ("BỘ LUẬT HÌNH SỰ"):
+    // dòng bắt đầu bằng loại văn bản thì coi là dòng loại văn bản.
+    let f = fold_flat(line);
+    DOC_TYPES.iter().any(|t| f == *t || f.starts_with(&format!("{t} ")))
+}
+
+fn is_can_cu_line(line: &str) -> bool {
+    fold_vi(line.trim()).starts_with("can cu")
+}
+
+fn is_so_line(line: &str) -> bool {
+    fold_vi(line.trim()).starts_with("so:")
+}
+
+fn is_date_line(line: &str) -> bool {
+    rx!(r"^[^,]{0,40},\s*ngay\s+\d{1,2}\s+thang\s+\d{1,2}\s+nam\s+\d{4}")
+        .is_match(&fold_vi(line.trim()))
+}
+
+/// Tách 1 dòng tại vị trí khớp regex: [phần trước, phần khớp, phần sau].
+fn split_at(line: &str, re: &Regex) -> Vec<String> {
+    let Some(m) = re.find(line) else {
+        return vec![line.to_string()];
+    };
+    let before = line[..m.start()].trim();
+    let after = line[m.end()..].trim();
+    let mut out = Vec::new();
+    if !before.is_empty() {
+        out.push(before.to_string());
+    }
+    out.push(m.as_str().trim().to_string());
+    if !after.is_empty() {
+        out.push(after.to_string());
+    }
+    out
+}
+
+/// Tách dòng "Số: ... <địa danh>, ngày ...": số hiệu 1 dòng, ngày 1 dòng.
+fn split_so_date(line: &str) -> Vec<String> {
+    let Some(c) = rx!(
+        r"(?i)^(Số:\s*\S+)\s+((?:[^,]+),\s*ngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+\d{4}.*)$"
+    )
+    .captures(line)
+    else {
+        return vec![line.to_string()];
+    };
+    vec![
+        c.get(1).map(|m| m.as_str().trim().to_string()).unwrap_or_default(),
+        c.get(2).map(|m| m.as_str().trim().to_string()).unwrap_or_default(),
+    ]
+}
+
+/// Tách dòng đầu văn bản bị gộp 2 cột khi trích PDF.
+///
+/// Bản gốc trình bày 2 cột: trái là cơ quan ban hành, phải là quốc hiệu /
+/// tiêu ngữ — nhưng text layer ghi chúng chung 1 dòng, vd "HỘI ĐỒNG THẨM
+/// PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM". Tách tại cụm quốc hiệu, tiêu
+/// ngữ (cụm cố định, khớp không dấu/hoa-thường) và tại ranh giới số hiệu /
+/// ngày ban hành. Giữ giống hệt bản Android (TextClean.kt).
+pub fn split_preamble_header_line(line: &str) -> Vec<String> {
+    let mut parts = vec![line.to_string()];
+    parts = parts
+        .iter()
+        .flat_map(|l| {
+            split_at(
+                l,
+                rx!(r"(?i)CỘNG\s+HÒA\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA\s+VIỆT\s+NAM"),
+            )
+        })
+        .collect();
+    parts = parts
+        .iter()
+        .flat_map(|l| {
+            split_at(
+                l,
+                rx!(r"(?i)Độc\s+lập\s*[-–—]\s*Tự\s+do\s*[-–—]\s*Hạnh\s+phúc"),
+            )
+        })
+        .collect();
+    parts = parts.iter().flat_map(|l| split_so_date(l)).collect();
+    parts
+        .iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// Xếp lại phần mở đầu để hiển thị đúng như bản gốc (góp ý user 02/12/2026):
+/// - Cơ quan ban hành, quốc hiệu, tiêu ngữ, loại + tên văn bản: mỗi dòng 1
+///   đoạn, căn giữa, in đậm (dòng "Số:" và dòng ngày thì căn giữa, không đậm).
+/// - Tên văn bản (các dòng sau loại văn bản tới trước "Căn cứ"): nối thành
+///   1 đoạn, căn giữa, in đậm.
+/// - Phần còn lại ("Căn cứ ..." trở đi): nối dòng + căn đều như thân Điều.
+///
+/// Không nhận ra loại văn bản thì không căn giữa gì cả — chỉ nối dòng thân.
+pub fn format_preamble_body(raw_lines: &[String]) -> Vec<BodyParagraph> {
+    let lines: Vec<String> = raw_lines
+        .iter()
+        .flat_map(|l| split_preamble_header_line(l))
+        .collect();
+    // Dòng loại văn bản chỉ tìm trong phần trước dòng "Căn cứ" đầu tiên —
+    // thân sau đó có thể nhắc "Luật số ..." nhưng không phải dòng loại.
+    let can_cu_first = lines.iter().position(|l| is_can_cu_line(l));
+    let search_end = can_cu_first.unwrap_or(lines.len());
+    let type_idx = lines[..search_end].iter().position(|l| is_doc_type_line(l));
+    let Some(type_idx) = type_idx else {
+        return reflow_body_lines(&lines)
+            .into_iter()
+            .map(|t| BodyParagraph { text: t, center: false, bold: false })
+            .collect();
+    };
+    let mut out: Vec<BodyParagraph> = Vec::new();
+    for line in &lines[..=type_idx] {
+        let plain = is_so_line(line) || is_date_line(line);
+        out.push(BodyParagraph { text: line.clone(), center: true, bold: !plain });
+    }
+    let can_cu_idx = lines[type_idx + 1..]
+        .iter()
+        .position(|l| is_can_cu_line(l))
+        .map(|p| p + type_idx + 1);
+    // Không có dòng "Căn cứ" thì tên văn bản chỉ lấy 1 dòng sau loại văn bản.
+    let name_end = can_cu_idx.unwrap_or((type_idx + 2).min(lines.len()));
+    let name_lines = &lines[type_idx + 1..name_end];
+    if !name_lines.is_empty() {
+        out.push(BodyParagraph {
+            text: name_lines.join(" ").trim().to_string(),
+            center: true,
+            bold: true,
+        });
+    }
+    if name_end < lines.len() {
+        for t in reflow_body_lines(&lines[name_end..]) {
+            out.push(BodyParagraph { text: t, center: false, bold: false });
+        }
+    }
+    out
+}
+
+/// Thân 1 Điều/mục thành các đoạn hiển thị: mở đầu thì xếp lại, còn lại nối dòng.
+pub fn format_section_body(lines: &[String], is_preamble: bool) -> Vec<BodyParagraph> {
+    if is_preamble {
+        format_preamble_body(lines)
+    } else {
+        reflow_body_lines(lines)
+            .into_iter()
+            .map(|t| BodyParagraph { text: t, center: false, bold: false })
+            .collect()
+    }
+}
+
 /// Đếm số dòng đầu section thuộc về tiêu đề (bỏ chúng, viewer đã hiển thị).
 /// Giữ giống hệt bản Android (OutlineParser.dropHeadingLines).
 fn drop_heading_lines(section: &[String], node: &LawNode) -> usize {
@@ -758,7 +1005,7 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
         // Nút đầu là phần mở đầu (quốc hiệu, tiêu ngữ, số, ngày, tên văn bản).
         assert_eq!(nodes.len(), 6, "nodes={nodes:?}");
         assert_eq!(nodes[0].level, OutlineLevel::MoDau);
-        assert_eq!(nodes[0].title, "Lời mở đầu");
+        assert_eq!(nodes[0].title, "Mở đầu");
         let phan: Vec<_> = nodes.iter().filter(|n| n.level == OutlineLevel::Phan).collect();
         let chuong: Vec<_> = nodes.iter().filter(|n| n.level == OutlineLevel::Chuong).collect();
         let dieu: Vec<_> = nodes.iter().filter(|n| n.level == OutlineLevel::Dieu).collect();
@@ -949,5 +1196,148 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
             "• Nội dung\n• Mục khác"
         );
         assert_eq!(repair_dot_below("a • b"), "a • b");
+    }
+
+    fn ls(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn reflow_body_lines_noi_dong_giua_cau() {
+        // Góp ý user 02/12/2026: dòng chưa hết câu thì nối lại thành 1 đoạn để
+        // viewer căn đều được; dòng hết câu (".", ";") thì xuống dòng.
+        assert_eq!(
+            reflow_body_lines(&ls(&[
+                "Hướng dẫn áp dụng các tình tiết",
+                "giảm nhẹ trách nhiệm hình sự.",
+                "Căn cứ Luật Tổ chức",
+                "Tòa án nhân dân số 34/2024/QH15;",
+            ])),
+            ls(&[
+                "Hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự.",
+                "Căn cứ Luật Tổ chức Tòa án nhân dân số 34/2024/QH15;",
+            ]),
+        );
+        // Dòng trống ngắt đoạn; dòng ngắt bằng "-" nối liền không thêm trắng.
+        assert_eq!(
+            reflow_body_lines(&ls(&["Luật số 81/2024-", "2025 có hiệu lực.", "", "Đoạn mới."])),
+            ls(&["Luật số 81/2024-2025 có hiệu lực.", "Đoạn mới."]),
+        );
+    }
+
+    #[test]
+    fn reflow_body_lines_giu_khoan_diem_rieng() {
+        assert_eq!(
+            reflow_body_lines(&ls(&[
+                "1. Người phạm tội đã ngăn chặn",
+                "hoặc làm giảm bớt tác hại của tội phạm.",
+                "2. Người phạm tội là người có công",
+                "với Nhà nước.",
+                "a) Đã tự thú;",
+                "b) Đã ăn năn hối cải.",
+            ])),
+            ls(&[
+                "1. Người phạm tội đã ngăn chặn hoặc làm giảm bớt tác hại của tội phạm.",
+                "2. Người phạm tội là người có công với Nhà nước.",
+                "a) Đã tự thú;",
+                "b) Đã ăn năn hối cải.",
+            ]),
+        );
+    }
+
+    #[test]
+    fn format_preamble_body_nq04() {
+        // Nghị quyết 04/2025/NQ-HĐTP: đầu văn bản trích gộp 2 cột thành 1 dòng
+        // ("HỘI ĐỒNG THẨM PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM") — phải
+        // tách ra và căn giữa từng dòng như bản gốc.
+        let paras = format_preamble_body(&ls(&[
+            "HỘI ĐỒNG THẨM PHÁN CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
+            "TÒA ÁN NHÂN DÂN TỐI CAO Độc lập - Tự do - Hạnh phúc",
+            "Số: 04/2025/NQ-HĐTP Hà Nội, ngày 30 tháng 9 năm 2025",
+            "NGHỊ QUYẾT",
+            "Hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng",
+            "trách nhiệm hình sự quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự",
+            "Căn cứ Luật Tổ chức Tòa án nhân dân số 34/2024/QH15 đã được sửa đổi,",
+            "bổ sung một số điều theo Luật số 81/2025/QH15;",
+            "Để áp dụng đúng và thống nhất quy định tại Điều 51 và Điều 52 của Bộ luật",
+            "Hình sự số 100/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số",
+            "12/2017/QH14, Luật số 59/2024/QH15 và Luật số 86/2025/QH15;",
+            "Sau khi có ý kiến của Viện trưởng Viện kiểm sát nhân dân tối cao và Bộ trưởng",
+            "Bộ Tư pháp;",
+            "Hội đồng Thẩm phán Tòa án nhân dân tối cao ban hành Nghị quyết hướng dẫn",
+            "áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng",
+            "trách nhiệm hình sự.",
+        ]));
+        let expected = vec![
+            BodyParagraph { text: "HỘI ĐỒNG THẨM PHÁN".into(), center: true, bold: true },
+            BodyParagraph { text: "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM".into(), center: true, bold: true },
+            BodyParagraph { text: "TÒA ÁN NHÂN DÂN TỐI CAO".into(), center: true, bold: true },
+            BodyParagraph { text: "Độc lập - Tự do - Hạnh phúc".into(), center: true, bold: true },
+            BodyParagraph { text: "Số: 04/2025/NQ-HĐTP".into(), center: true, bold: false },
+            BodyParagraph { text: "Hà Nội, ngày 30 tháng 9 năm 2025".into(), center: true, bold: false },
+            BodyParagraph { text: "NGHỊ QUYẾT".into(), center: true, bold: true },
+            BodyParagraph {
+                text: "Hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự".into(),
+                center: true,
+                bold: true,
+            },
+            BodyParagraph {
+                text: "Căn cứ Luật Tổ chức Tòa án nhân dân số 34/2024/QH15 đã được sửa đổi, bổ sung một số điều theo Luật số 81/2025/QH15;".into(),
+                center: false,
+                bold: false,
+            },
+            BodyParagraph {
+                text: "Để áp dụng đúng và thống nhất quy định tại Điều 51 và Điều 52 của Bộ luật Hình sự số 100/2015/QH13 đã được sửa đổi, bổ sung một số điều theo Luật số 12/2017/QH14, Luật số 59/2024/QH15 và Luật số 86/2025/QH15;".into(),
+                center: false,
+                bold: false,
+            },
+            BodyParagraph {
+                text: "Sau khi có ý kiến của Viện trưởng Viện kiểm sát nhân dân tối cao và Bộ trưởng Bộ Tư pháp;".into(),
+                center: false,
+                bold: false,
+            },
+            BodyParagraph {
+                text: "Hội đồng Thẩm phán Tòa án nhân dân tối cao ban hành Nghị quyết hướng dẫn áp dụng các tình tiết giảm nhẹ trách nhiệm hình sự, các tình tiết tăng nặng trách nhiệm hình sự.".into(),
+                center: false,
+                bold: false,
+            },
+        ];
+        assert_eq!(paras, expected);
+    }
+
+    #[test]
+    fn format_preamble_body_khong_nhan_loai() {
+        // Không nhận ra loại văn bản thì không căn giữa gì cả, chỉ nối dòng.
+        assert_eq!(
+            format_preamble_body(&ls(&["Dòng đầu chưa hết", "câu nên nối lại.", "Dòng sau."])),
+            vec![
+                BodyParagraph { text: "Dòng đầu chưa hết câu nên nối lại.".into(), center: false, bold: false },
+                BodyParagraph { text: "Dòng sau.".into(), center: false, bold: false },
+            ],
+        );
+    }
+
+    #[test]
+    fn format_preamble_body_blhs_loai_va_ten_chung_dong() {
+        // VBHN 01/VBHN-VPQH: loại + tên văn bản chung 1 dòng "BỘ LUẬT HÌNH SỰ"
+        // — dòng đó vẫn phải căn giữa, đậm như dòng loại văn bản.
+        assert_eq!(
+            format_preamble_body(&ls(&[
+                "VĂN PHÒNG QUỐC HỘI",
+                "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM",
+                "Độc lập - Tự do - Hạnh phúc",
+                "Số: 01/VBHN-VPQH",
+                "Hà Nội, ngày 10 tháng 07 năm 2017",
+                "BỘ LUẬT HÌNH SỰ",
+            ])),
+            vec![
+                BodyParagraph { text: "VĂN PHÒNG QUỐC HỘI".into(), center: true, bold: true },
+                BodyParagraph { text: "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM".into(), center: true, bold: true },
+                BodyParagraph { text: "Độc lập - Tự do - Hạnh phúc".into(), center: true, bold: true },
+                BodyParagraph { text: "Số: 01/VBHN-VPQH".into(), center: true, bold: false },
+                BodyParagraph { text: "Hà Nội, ngày 10 tháng 07 năm 2017".into(), center: true, bold: false },
+                BodyParagraph { text: "BỘ LUẬT HÌNH SỰ".into(), center: true, bold: true },
+            ],
+        );
     }
 }
