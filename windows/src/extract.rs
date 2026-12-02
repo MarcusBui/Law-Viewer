@@ -135,14 +135,14 @@ pub fn extract_pdf_with_ocr_fallback(path: &Path) -> Result<Extracted, String> {
     {
         if first.garbage_layer {
             return Err("Text trong file này có vẻ bị lỗi (nhiều ký tự lạ — có thể \
-                do máy scan tự nhận dạng sai). Bản nhẹ này không kèm OCR. Hãy mở \
-                lại bằng bản OCR (build: cargo build --release --features ocr) \
+                do máy scan tự nhận dạng sai). Bản này không kèm OCR — hãy dùng bản \
+                đầy đủ trên GitHub Actions (đã kèm OCR) rồi cài thêm Tesseract 1 lần, \
                 hoặc dùng file PDF có lớp chữ tốt."
                 .into());
         }
         Err("File này có vẻ là bản scan (trích text được rất ít chữ). \
-            Bản nhẹ này không kèm OCR. Hãy mở lại bằng bản OCR \
-            (build: cargo build --release --features ocr) hoặc dùng file PDF có lớp chữ."
+            Bản này không kèm OCR — hãy dùng bản đầy đủ trên GitHub Actions (đã kèm OCR) \
+            rồi cài thêm Tesseract 1 lần, hoặc dùng file PDF có lớp chữ."
             .into())
     }
 }
@@ -506,8 +506,8 @@ pub fn render_page_png(pdf_path: &Path, page_index: usize, out_path: &Path) -> R
 /// báo rõ để app hiển thị, thay vì lặng lẽ thất bại.
 #[cfg(not(feature = "ocr"))]
 pub fn render_page_png(_pdf_path: &Path, _page_index: usize, _out_path: &Path) -> Result<(), String> {
-    Err("Xuất ảnh trang PDF cần bật OCR (pdfium render). \
-        Build bản OCR: cargo build --release --features ocr, rồi mở lại file."
+    Err("Xuất ảnh trang PDF cần bản OCR (pdfium render). \
+        Dùng bản đầy đủ trên GitHub Actions rồi mở lại file."
         .into())
 }
 

@@ -1,9 +1,16 @@
-//! Giao diện Law Viewer: 2 cột như ảnh mẫu.
+//! Giao diện Law Viewer (Windows) — làm lại 02/12/2026 theo skill
+//! ui-ux-pro-max + token chung với bản Android (`UX_UI_REDESIGN.md` §3, §6).
 //!
-//! Trái: ô tìm kiếm (không dấu qua `fold_vi`) + cây đề mục Phần/Chương/
-//! Mục/Điều — bấm nhảy tới Điều, Phần/Chương gập/mở được.
-//! Phải: nội dung text của Điều đang chọn (cắt theo `line_no`, không
-//! render toàn văn mỗi frame).
+//! - 3 chế độ đọc: Sáng / Sepia / Tối (toàn app, lưu theo máy).
+//! - Cỡ chữ đọc 14–20 (mặc định 16), đổi ngay, lưu theo máy.
+//! - Thân serif (Georgia), tiêu đề sans đậm (Segoe UI Bold). Lưu ý: egui
+//!   0.29 KHÔNG có bold thật (`strong()` chỉ đổi màu chữ — epaint ghi
+//!   `TODO(emilk): weight (bold)`), nên chữ đậm = family riêng trỏ tới
+//!   file font Bold (`segoeuib.ttf` / `georgiab.ttf`).
+//! - Top bar: logo + tìm trong đề mục + cỡ chữ + theme + Mở file.
+//! - Nội dung tối đa 680px căn giữa, đoạn cách đoạn, Khoản/Điểm thụt khối.
+//! - Kéo-thả file vào cửa sổ để mở, Ctrl+O mở hộp chọn file.
+//! - Không còn cửa sổ cmd kèm theo (xem `main.rs`).
 //!
 //! Nhanh: outline + text được parse **1 lần lúc mở file** và cache trong
 //! `LawViewerApp` (`lines`, `outline`); `update()` chỉ vẽ từ cache, không
@@ -17,16 +24,263 @@ use crate::{
 };
 use std::{collections::HashSet, fs, path::PathBuf};
 
+/// Cỡ chữ đọc nhỏ nhất / lớn nhất (mặc định 16 — như bản Android).
+const FONT_MIN: f32 = 14.0;
+const FONT_MAX: f32 = 20.0;
+const FONT_DEFAULT: f32 = 16.0;
+
+/// Chế độ đọc — cùng token với bản Android (sáng/sepia/tối).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Theme {
+    Light,
+    Sepia,
+    Dark,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self::Light
+    }
+}
+
+impl Theme {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Light => "Sáng",
+            Self::Sepia => "Sepia",
+            Self::Dark => "Tối",
+        }
+    }
+
+    fn from_str(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "sepia" => Self::Sepia,
+            "dark" | "tối" | "toi" => Self::Dark,
+            _ => Self::Light,
+        }
+    }
+}
+
+/// Token màu theo theme — cùng hệ với Android (`Theme.kt`).
+#[derive(Clone, Copy)]
+struct Tokens {
+    bg: egui::Color32,
+    panel: egui::Color32,
+    text: egui::Color32,
+    muted: egui::Color32,
+    border: egui::Color32,
+    selection: egui::Color32,
+    accent: egui::Color32,
+    error: egui::Color32,
+    error_bg: egui::Color32,
+    gold: egui::Color32,
+}
+
+fn tokens(theme: Theme) -> Tokens {
+    match theme {
+        Theme::Light => Tokens {
+            bg: egui::Color32::from_rgb(0xF7, 0xF9, 0xF8),
+            panel: egui::Color32::WHITE,
+            text: egui::Color32::from_rgb(0x0F, 0x17, 0x2A),
+            muted: egui::Color32::from_rgb(0x47, 0x55, 0x69),
+            border: egui::Color32::from_rgb(0xE2, 0xE8, 0xF0),
+            selection: egui::Color32::from_rgb(0xE3, 0xF2, 0xEA),
+            accent: egui::Color32::from_rgb(0x1F, 0x51, 0x36),
+            error: egui::Color32::from_rgb(0xB4, 0x23, 0x18),
+            error_bg: egui::Color32::from_rgb(0xFE, 0xF3, 0xF2),
+            gold: egui::Color32::from_rgb(0xD9, 0x8E, 0x04),
+        },
+        Theme::Sepia => Tokens {
+            bg: egui::Color32::from_rgb(0xFD, 0xF6, 0xE3),
+            panel: egui::Color32::from_rgb(0xFF, 0xFD, 0xF6),
+            text: egui::Color32::from_rgb(0x43, 0x34, 0x22),
+            muted: egui::Color32::from_rgb(0x7A, 0x6A, 0x53),
+            border: egui::Color32::from_rgb(0xE8, 0xDC, 0xC3),
+            selection: egui::Color32::from_rgb(0xF5, 0xE6, 0xC8),
+            accent: egui::Color32::from_rgb(0x1F, 0x51, 0x36),
+            error: egui::Color32::from_rgb(0xB4, 0x23, 0x18),
+            error_bg: egui::Color32::from_rgb(0xFD, 0xF0, 0xE0),
+            gold: egui::Color32::from_rgb(0x8A, 0x6D, 0x1B),
+        },
+        Theme::Dark => Tokens {
+            bg: egui::Color32::from_rgb(0x10, 0x16, 0x13),
+            panel: egui::Color32::from_rgb(0x1B, 0x21, 0x1D),
+            text: egui::Color32::from_rgb(0xE8, 0xED, 0xE9),
+            muted: egui::Color32::from_rgb(0x9A, 0xA7, 0x9E),
+            border: egui::Color32::from_rgb(0x2C, 0x38, 0x31),
+            selection: egui::Color32::from_rgb(0x16, 0x3B, 0x27),
+            accent: egui::Color32::from_rgb(0x7B, 0xC8, 0xA4),
+            error: egui::Color32::from_rgb(0xF9, 0x70, 0x66),
+            error_bg: egui::Color32::from_rgb(0x2A, 0x1B, 0x18),
+            gold: egui::Color32::from_rgb(0xF2, 0xB5, 0x44),
+        },
+    }
+}
+
+fn visuals_for(theme: Theme) -> egui::Visuals {
+    let t = tokens(theme);
+    let mut v = match theme {
+        Theme::Dark => egui::Visuals::dark(),
+        _ => egui::Visuals::light(),
+    };
+    v.panel_fill = t.panel;
+    v.extreme_bg_color = t.bg;
+    v.window_fill = t.panel;
+    v.override_text_color = Some(t.text);
+    // `weak_text_color` là method tính từ widgets.noninteractive — muốn
+    // chữ mờ (muted) thì đặt fg_stroke của noninteractive.
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, t.muted);
+    v.hyperlink_color = t.accent;
+    v.error_fg_color = t.error;
+    v.warn_fg_color = t.gold;
+    v.selection.bg_fill = t.selection;
+    v.selection.stroke = egui::Stroke::NONE;
+    v.window_stroke = egui::Stroke::new(1.0_f32, t.border);
+    // Nút: nền cùng panel + viền mờ, hover/active = xanh nhạt (tint chọn).
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+        w.bg_stroke = egui::Stroke::new(1.0_f32, t.border);
+        w.fg_stroke = egui::Stroke::new(1.0_f32, t.text);
+    }
+    v.widgets.inactive.bg_fill = t.panel;
+    v.widgets.inactive.weak_bg_fill = t.panel;
+    v.widgets.hovered.bg_fill = t.selection;
+    v.widgets.hovered.weak_bg_fill = t.selection;
+    v.widgets.active.bg_fill = t.selection;
+    v.widgets.active.weak_bg_fill = t.selection;
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, t.accent);
+    v
+}
+
+/// Cỡ chữ toàn app theo `font_size` (Heading/Body/Button/Small/Monospace).
+fn apply_text_size(ctx: &egui::Context, font_size: f32) {
+    let mut style = (*ctx.style()).clone();
+    let sans_bold = egui::FontFamily::Name("sans-bold".into());
+    style.text_styles.insert(
+        egui::TextStyle::Heading,
+        egui::FontId::new(font_size + 4.0, sans_bold),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Body,
+        egui::FontId::new(font_size, egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Button,
+        egui::FontId::new(font_size, egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::new((font_size - 3.0).max(11.0), egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Monospace,
+        egui::FontId::new((font_size - 1.0).max(11.0), egui::FontFamily::Monospace),
+    );
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 6.0);
+    style.spacing.indent = 20.0;
+    ctx.set_style(style);
+}
+
+fn serif(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("serif".into()))
+}
+
+fn serif_bold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("serif-bold".into()))
+}
+
+fn sans_bold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name("sans-bold".into()))
+}
+
+/// File lưu theme + cỡ chữ: `%APPDATA%\LawViewer\settings.txt`
+/// (Linux: `~/.config/law-viewer/settings.txt`). Dạng `key=value` mỗi dòng.
+fn settings_path() -> Option<PathBuf> {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        if !appdata.is_empty() {
+            return Some(PathBuf::from(appdata).join("LawViewer").join("settings.txt"));
+        }
+    }
+    std::env::var("HOME")
+        .ok()
+        .map(|h| PathBuf::from(h).join(".config").join("law-viewer").join("settings.txt"))
+}
+
+fn load_settings() -> (Theme, f32) {
+    let mut theme = Theme::Light;
+    let mut font_size = FONT_DEFAULT;
+    if let Some(path) = settings_path() {
+        if let Ok(text) = fs::read_to_string(&path) {
+            for line in text.lines() {
+                let (k, v) = match line.split_once('=') {
+                    Some(kv) => kv,
+                    None => continue,
+                };
+                match k.trim() {
+                    "theme" => theme = Theme::from_str(v),
+                    "font_size" => {
+                        if let Ok(n) = v.trim().parse::<f32>() {
+                            if (FONT_MIN..=FONT_MAX).contains(&n) {
+                                font_size = n;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    (theme, font_size)
+}
+
+fn save_settings(theme: Theme, font_size: f32) {
+    let Some(path) = settings_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(
+        &path,
+        format!("theme={}\nfont_size={}\n", theme.name().to_lowercase(), font_size),
+    );
+}
+
 /// 1 ô đầu văn bản 2 cột: ô trống thì chừa 1 dòng trắng để hàng thẳng
 /// với ô còn lại (vd tiêu ngữ đứng 1 mình, cột trái trống).
-fn header_cell(ui: &mut egui::Ui, cell: &HeaderCell) {
+fn header_cell(ui: &mut egui::Ui, cell: &HeaderCell, font_size: f32) {
     if cell.text.is_empty() {
         ui.label(" ");
     } else if cell.bold {
-        ui.label(egui::RichText::new(&cell.text).strong());
+        ui.label(egui::RichText::new(&cell.text).font(serif_bold(font_size)));
     } else {
-        ui.label(&cell.text);
+        ui.label(egui::RichText::new(&cell.text).font(serif(font_size)));
     }
+}
+
+/// Độ thụt khối của 1 đoạn thân (xấp xỉ thụt treo của bản gốc — egui
+/// không thụt treo được nên thụt cả khối): Khoản "1. ..." → 24,
+/// Điểm "a) ..." → 48, đoạn thường → 0.
+fn para_indent(text: &str) -> f32 {
+    let t = text.trim_start();
+    // Khoản: token đầu là số (tối đa 3 chữ số) + '.' + khoảng trắng.
+    if let Some(first) = t.split(' ').next() {
+        if first.len() >= 2
+            && first.len() <= 4
+            && first.ends_with('.')
+            && first[..first.len() - 1].chars().all(|c| c.is_ascii_digit())
+        {
+            return 24.0;
+        }
+    }
+    // Điểm: 1 chữ thường + ')' + khoảng trắng.
+    let mut cs = t.chars();
+    if let (Some(c1), Some(c2), Some(c3)) = (cs.next(), cs.next(), cs.next()) {
+        if c1.is_ascii_lowercase() && c2 == ')' && c3 == ' ' {
+            return 48.0;
+        }
+    }
+    0.0
 }
 
 pub struct LawViewerApp {
@@ -63,6 +317,14 @@ pub struct LawViewerApp {
     show_full_text: bool,
     status: String,
     error: Option<String>,
+    /// Chế độ đọc + cỡ chữ — lưu theo máy (xem `settings_path`).
+    theme: Theme,
+    font_size: f32,
+    /// Theme/cỡ chữ đã áp lên `egui::Context` (áp lại khi đổi).
+    applied_theme: Theme,
+    applied_font_size: f32,
+    /// Logo app (icon 256px) để hiện ở top bar + màn hình trống.
+    logo: Option<egui::TextureHandle>,
 }
 
 impl Default for LawViewerApp {
@@ -88,6 +350,11 @@ impl Default for LawViewerApp {
             show_full_text: false,
             status: "Chưa mở file. Bấm “Mở file PDF / DOCX” để xem văn bản luật.".into(),
             error: None,
+            theme: Theme::Light,
+            font_size: FONT_DEFAULT,
+            applied_theme: Theme::Light,
+            applied_font_size: 0.0,
+            logo: None,
         }
     }
 }
@@ -95,12 +362,48 @@ impl Default for LawViewerApp {
 impl LawViewerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_fonts(&cc.egui_ctx);
-        cc.egui_ctx.set_visuals(egui::Visuals::light());
-        Self::default()
+        let (theme, font_size) = load_settings();
+        let logo = cc.egui_ctx.load_texture(
+            "law-viewer-logo",
+            egui::ColorImage::from_rgba_unmultiplied(
+                [256, 256],
+                include_bytes!("../assets/icon_256.rgba"),
+            ),
+            egui::TextureOptions::default(),
+        );
+        let mut app = Self {
+            theme,
+            font_size,
+            applied_theme: theme,
+            applied_font_size: font_size,
+            logo: Some(logo),
+            ..Self::default()
+        };
+        cc.egui_ctx.set_visuals(visuals_for(theme));
+        apply_text_size(&cc.egui_ctx, font_size);
+        app.status = "Chưa mở file. Bấm “Mở file PDF / DOCX” để xem văn bản luật.".into();
+        app
+    }
+
+    /// Đổi theme/cỡ chữ + lưu ngay theo máy.
+    fn set_theme(&mut self, theme: Theme) {
+        if self.theme != theme {
+            self.theme = theme;
+            save_settings(self.theme, self.font_size);
+        }
+    }
+
+    fn set_font_size(&mut self, font_size: f32) {
+        let clamped = font_size.clamp(FONT_MIN, FONT_MAX);
+        if (self.font_size - clamped).abs() > f32::EPSILON {
+            self.font_size = clamped;
+            save_settings(self.theme, self.font_size);
+        }
     }
 
     /// Mở file, trích text + parse outline 1 lần, cache lại.
-    /// PDF scan: nếu bản nhẹ không có OCR thì báo rõ, không trả text rỗng lặng lẽ.
+    /// PDF scan: nếu chưa cài Tesseract thì báo rõ + nút mở trang tải,
+    /// không trả text rỗng lặng lẽ.
     fn open_file(&mut self, path: PathBuf) {
         self.error = None;
         self.selected = None;
@@ -157,18 +460,28 @@ impl LawViewerApp {
                     self.lines.len(),
                     e.method
                 );
-                if e.garbage_layer {
+                if e.garbage_layer && is_pdf {
                     self.error = Some(
                         "Text trong file này có vẻ bị lỗi (nhiều ký tự lạ — có thể \
-                        do máy scan tự nhận dạng sai). Bản nhẹ này không kèm OCR; \
-                        hãy mở bằng bản OCR (cargo build --release --features ocr)."
+                        do máy scan tự nhận dạng sai). Đã thử OCR mà vẫn không đọc \
+                        sạch được — thử file PDF khác rõ hơn."
                             .into(),
                     );
-                } else if e.scan_suspect {
+                } else if e.scan_suspect && is_pdf {
+                    self.error = Some(if ocr_available() {
+                        "File này có vẻ là bản scan mà OCR vẫn đọc được rất ít chữ — \
+                        có thể file quá mờ hoặc là PDF rỗng."
+                            .into()
+                    } else {
+                        "File này có vẻ là bản scan (trích text được rất ít chữ). \
+                        Bản này không kèm OCR — dùng bản đầy đủ trên GitHub Actions \
+                        (đã kèm OCR) rồi cài thêm Tesseract 1 lần."
+                            .into()
+                    });
+                } else if e.scan_suspect || e.garbage_layer {
                     self.error = Some(
-                        "File trích được rất ít chữ — có thể là bản scan. \
-                        Bản nhẹ này không kèm OCR; hãy mở bằng bản OCR \
-                        (cargo build --release --features ocr)."
+                        "File này trích được rất ít chữ / nhiều ký tự lạ — có thể \
+                        file gần như trống hoặc bị lỗi."
                             .into(),
                     );
                 }
@@ -257,109 +570,112 @@ impl LawViewerApp {
 
     /// Khối "Nhờ Muse đọc hộ" ở cuối cột nội dung. Chỉ hiện khi trang
     /// hiện tại trích text được ít ký tự / OCR local độ tin cậy thấp.
+    /// Đặt trong 1 card (theo `UX_UI_REDESIGN.md` §5) thay vì trôi giữa màn hình.
     fn ui_muse_assist(&mut self, ui: &mut egui::Ui) {
         if self.lines.is_empty() || !needs_muse_help(self.scan_suspect, self.current_section_alpha()) {
             return;
         }
-        ui.separator();
-        ui.heading("Nhờ Muse đọc hộ");
-        ui.label(
-            "Trang này trích text được rất ít chữ (có thể là bản scan) nên máy đọc không chắc. \
-            Bồ có thể nhờ Muse đọc ảnh trang này hộ — app chỉ chuẩn bị file, không tự gửi gì đi.",
-        );
-        ui.horizontal(|ui| {
-            ui.label("Trang PDF cần xuất:");
-            ui.add(egui::DragValue::new(&mut self.muse_page_no).range(1..=9999));
-            ui.label("(nhập số trang theo file PDF gốc — app chưa map Điều→số trang)");
-        });
-        if ui.button("Nhờ Muse đọc hộ — xuất trang này ra PNG").clicked() {
-            if self.muse_warned {
-                self.do_muse_export();
-            } else {
-                self.muse_show_warning = true;
-            }
-        }
-        if self.muse_show_warning {
-            ui.separator();
-            ui.colored_label(
-                egui::Color32::DARK_RED,
-                "⚠ Riêng tư — đọc kỹ trước khi tiếp tục:\n\
-                • Chỉ gửi đúng 1 trang này (file PNG + file prompt), không gửi toàn bộ văn bản.\n\
-                • Cần mạng: bồ tự gửi 2 file cho Muse trong chat, app không tự gửi đi đâu.\n\
-                • Trang luật có thể chứa thông tin nhạy cảm — chỉ gửi khi bồ đồng ý.",
+        ui.add_space(8.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(egui::RichText::new("Nhờ Muse đọc hộ").font(sans_bold(self.font_size + 1.0)));
+            ui.label(
+                "Trang này trích text được rất ít chữ (có thể là bản scan) nên máy đọc không chắc. \
+                Bồ có thể nhờ Muse đọc ảnh trang này hộ — app chỉ chuẩn bị file, không tự gửi gì đi.",
             );
             ui.horizontal(|ui| {
-                if ui.button("Tôi hiểu, chỉ gửi đúng trang này — xuất file").clicked() {
-                    self.muse_warned = true;
-                    self.muse_show_warning = false;
-                    self.do_muse_export();
-                }
-                if ui.button("Hủy").clicked() {
-                    self.muse_show_warning = false;
-                }
+                ui.label("Trang PDF cần xuất:");
+                ui.add(egui::DragValue::new(&mut self.muse_page_no).range(1..=9999));
+                ui.label("(nhập số trang theo file PDF gốc — app chưa map Điều→số trang)");
             });
-        }
-        if let Some(dir) = self.muse_export_dir.clone() {
-            ui.label(format!("Đã xuất vào: {}", dir.display()));
-            if ui.button("Mở lại thư mục đã xuất").clicked() {
-                let _ = open::that(&dir);
-            }
-        }
-        if !self.muse_status.is_empty() {
-            ui.label(&self.muse_status);
-        }
-
-        // --- Nhập kết quả từ Muse ---
-        ui.separator();
-        ui.label("Nhập kết quả từ Muse:");
-        ui.label("Paste text Muse trả về vào ô dưới, bấm “Xem trước cây Điều” để kiểm tra, rồi bấm “Lưu vào cache” mới ghi — xem trước không ghi gì.");
-        ui.add(
-            egui::TextEdit::multiline(&mut self.muse_import_text)
-                .hint_text("Paste text Muse trả về vào đây…")
-                .desired_rows(6)
-                .desired_width(f32::INFINITY),
-        );
-        if ui.button("Xem trước cây Điều").clicked() {
-            if self.muse_import_text.trim().is_empty() {
-                self.muse_status = "Ô nhập đang trống — paste text Muse trả về rồi bấm lại.".into();
-                self.muse_import_preview = None;
-            } else {
-                let preview = preview_imported(&self.muse_import_text);
-                if preview.1.is_empty() {
-                    self.muse_status = "Không parse được Điều nào từ text đã paste — kiểm tra lại định dạng (mỗi Điều 1 dòng: “Điều 1. …”). Chưa ghi gì.".into();
+            if ui.button("Nhờ Muse đọc hộ — xuất trang này ra PNG").clicked() {
+                if self.muse_warned {
+                    self.do_muse_export();
                 } else {
-                    self.muse_status = format!("Xem trước: parse được {} đề mục.", preview.1.len());
-                }
-                self.muse_import_preview = Some(preview);
-            }
-        }
-        if let Some((_, nodes)) = &self.muse_import_preview {
-            ui.label("Preview cây Điều (chưa lưu):");
-            for n in nodes {
-                ui.label(format!("  • {}", n.display()));
-            }
-            if ui.button("Lưu vào cache").clicked() {
-                if let Some((new_lines, new_nodes)) = self.muse_import_preview.take() {
-                    let sel = apply_imported(
-                        &mut self.lines,
-                        &mut self.outline,
-                        self.selected,
-                        new_lines,
-                        new_nodes,
-                    );
-                    self.selected = sel;
-                    self.muse_import_text.clear();
-                    self.muse_status = "Đã lưu kết quả từ Muse vào cache (chỉ mục đang xem được thay).".into();
-                    self.status = format!(
-                        "{} — {} đề mục ({} Điều), {} dòng. (đã nhập từ Muse)",
-                        self.file_name.as_deref().unwrap_or(""),
-                        self.outline.len(),
-                        self.outline.iter().filter(|n| n.level == OutlineLevel::Dieu).count(),
-                        self.lines.len()
-                    );
+                    self.muse_show_warning = true;
                 }
             }
-        }
+            if self.muse_show_warning {
+                ui.separator();
+                ui.colored_label(
+                    egui::Color32::DARK_RED,
+                    "⚠ Riêng tư — đọc kỹ trước khi tiếp tục:\n\
+                    • Chỉ gửi đúng 1 trang này (file PNG + file prompt), không gửi toàn bộ văn bản.\n\
+                    • Cần mạng: bồ tự gửi 2 file cho Muse trong chat, app không tự gửi đi đâu.\n\
+                    • Trang luật có thể chứa thông tin nhạy cảm — chỉ gửi khi bồ đồng ý.",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Tôi hiểu, chỉ gửi đúng trang này — xuất file").clicked() {
+                        self.muse_warned = true;
+                        self.muse_show_warning = false;
+                        self.do_muse_export();
+                    }
+                    if ui.button("Hủy").clicked() {
+                        self.muse_show_warning = false;
+                    }
+                });
+            }
+            if let Some(dir) = self.muse_export_dir.clone() {
+                ui.label(format!("Đã xuất vào: {}", dir.display()));
+                if ui.button("Mở lại thư mục đã xuất").clicked() {
+                    let _ = open::that(&dir);
+                }
+            }
+            if !self.muse_status.is_empty() {
+                ui.label(&self.muse_status);
+            }
+
+            // --- Nhập kết quả từ Muse ---
+            ui.separator();
+            ui.label("Nhập kết quả từ Muse:");
+            ui.label("Paste text Muse trả về vào ô dưới, bấm “Xem trước cây Điều” để kiểm tra, rồi bấm “Lưu vào cache” mới ghi — xem trước không ghi gì.");
+            ui.add(
+                egui::TextEdit::multiline(&mut self.muse_import_text)
+                    .hint_text("Paste text Muse trả về vào đây…")
+                    .desired_rows(6)
+                    .desired_width(f32::INFINITY),
+            );
+            if ui.button("Xem trước cây Điều").clicked() {
+                if self.muse_import_text.trim().is_empty() {
+                    self.muse_status = "Ô nhập đang trống — paste text Muse trả về rồi bấm lại.".into();
+                    self.muse_import_preview = None;
+                } else {
+                    let preview = preview_imported(&self.muse_import_text);
+                    if preview.1.is_empty() {
+                        self.muse_status = "Không parse được Điều nào từ text đã paste — kiểm tra lại định dạng (mỗi Điều 1 dòng: “Điều 1. …”). Chưa ghi gì.".into();
+                    } else {
+                        self.muse_status = format!("Xem trước: parse được {} đề mục.", preview.1.len());
+                    }
+                    self.muse_import_preview = Some(preview);
+                }
+            }
+            if let Some((_, nodes)) = &self.muse_import_preview {
+                ui.label("Preview cây Điều (chưa lưu):");
+                for n in nodes {
+                    ui.label(format!("  • {}", n.display()));
+                }
+                if ui.button("Lưu vào cache").clicked() {
+                    if let Some((new_lines, new_nodes)) = self.muse_import_preview.take() {
+                        let sel = apply_imported(
+                            &mut self.lines,
+                            &mut self.outline,
+                            self.selected,
+                            new_lines,
+                            new_nodes,
+                        );
+                        self.selected = sel;
+                        self.muse_import_text.clear();
+                        self.muse_status = "Đã lưu kết quả từ Muse vào cache (chỉ mục đang xem được thay).".into();
+                        self.status = format!(
+                            "{} — {} đề mục ({} Điều), {} dòng. (đã nhập từ Muse)",
+                            self.file_name.as_deref().unwrap_or(""),
+                            self.outline.len(),
+                            self.outline.iter().filter(|n| n.level == OutlineLevel::Dieu).count(),
+                            self.lines.len()
+                        );
+                    }
+                }
+            }
+        });
     }
 
     /// Node có hiện trong cây không: khớp tìm kiếm + không nằm trong
@@ -395,13 +711,29 @@ impl LawViewerApp {
     }
 
     fn ui_outline(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Đề mục");
+        let t = tokens(self.theme);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("Đề mục").font(sans_bold(15.0)));
+            ui.label(
+                egui::RichText::new(format!("{} mục", self.outline.len()))
+                    .small()
+                    .color(t.muted),
+            );
+        });
+        ui.add_space(2.0);
         ui.separator();
         if self.outline.is_empty() {
-            ui.label("Chưa có đề mục.\nMở file PDF/DOCX có chữ để xem cây Phần / Chương / Điều.");
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Chưa có đề mục.").color(t.muted));
+            ui.label(
+                egui::RichText::new("Mở file PDF/DOCX có chữ để xem cây Phần / Chương / Điều.")
+                    .small()
+                    .color(t.muted),
+            );
             return;
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.style_mut().spacing.item_spacing.y = 2.0;
             // Clone index để tránh borrow checker khi selected thay đổi trong vòng lặp.
             let indices: Vec<usize> = (0..self.outline.len()).filter(|&i| self.node_visible(i)).collect();
             for idx in indices {
@@ -423,7 +755,13 @@ impl LawViewerApp {
                     } else {
                         ui.add_space(14.0);
                     }
-                    if ui.selectable_label(selected, node.display()).clicked() {
+                    let text = if node.level <= OutlineLevel::Muc {
+                        egui::RichText::new(node.display()).font(sans_bold(14.0))
+                    } else {
+                        egui::RichText::new(node.display()).size(14.0)
+                    };
+                    let text = if selected { text.color(t.accent) } else { text };
+                    if ui.selectable_label(selected, text).clicked() {
                         self.selected = Some(idx);
                         self.show_full_text = false;
                     }
@@ -432,129 +770,318 @@ impl LawViewerApp {
         });
     }
 
+    /// 1 đoạn thân: serif, cỡ chữ đọc; Khoản/Điểm thụt khối trái.
+    fn ui_para(&self, ui: &mut egui::Ui, text: &str) {
+        let indent = para_indent(text);
+        let label = egui::RichText::new(text).font(serif(self.font_size));
+        if indent > 0.0 {
+            egui::Frame::none()
+                .inner_margin(egui::Margin {
+                    left: indent,
+                    right: 0.0,
+                    top: 0.0,
+                    bottom: 0.0,
+                })
+                .show(ui, |ui| {
+                    ui.label(label);
+                });
+        } else {
+            ui.label(label);
+        }
+    }
+
     fn ui_content(&mut self, ui: &mut egui::Ui) {
+        let t = tokens(self.theme);
+        if self.file_name.is_none() {
+            self.ui_empty(ui);
+            return;
+        }
         let title = self.file_name.clone().unwrap_or_else(|| "Law Viewer".into());
-        ui.heading(&title);
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.show_full_text, "Xem toàn văn");
-            if ui.button("Mở file PDF / DOCX").clicked() {
-                self.pick_file();
-            }
+            ui.label(egui::RichText::new(&title).font(sans_bold(self.font_size + 4.0)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.checkbox(&mut self.show_full_text, "Xem toàn văn");
+            });
         });
+        let n_dieu = self.outline.iter().filter(|n| n.level == OutlineLevel::Dieu).count();
+        ui.label(
+            egui::RichText::new(format!("{} đề mục • {} Điều", self.outline.len(), n_dieu))
+                .small()
+                .color(t.muted),
+        );
+        ui.add_space(4.0);
         ui.separator();
 
         if let Some(err) = &self.error {
-            ui.colored_label(egui::Color32::DARK_RED, err);
-            ui.separator();
+            let err = err.clone();
+            let show_tess = err.contains("Tesseract");
+            egui::Frame::none()
+                .fill(t.error_bg)
+                .stroke(egui::Stroke::new(1.0_f32, t.error))
+                .inner_margin(egui::Margin::same(12.0))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(&err).color(t.error));
+                    if show_tess {
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("Hướng dẫn cài Tesseract OCR (mở trang tải)").clicked() {
+                                let _ = open::that("https://github.com/UB-Mannheim/tesseract/wiki");
+                            }
+                            ui.label(
+                                egui::RichText::new("Cài 1 lần, tick ngôn ngữ Vietnamese — xong mở lại file là đọc được bản scan.")
+                                    .small()
+                                    .color(t.muted),
+                            );
+                        });
+                    }
+                });
+            ui.add_space(8.0);
         }
         if self.lines.is_empty() {
             ui.label("Chưa mở file nào.\n\nMở file PDF hoặc DOCX của văn bản luật (vd. Bộ luật Hình sự) để xem cây đề mục bên trái và nội dung từng Điều bên phải.");
             return;
         }
-        if self.show_full_text {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                for line in &self.lines {
-                    ui.label(line);
-                }
-            });
-            self.ui_muse_assist(ui);
-            return;
-        }
-        match self.selected {
-            Some(idx) if idx < self.outline.len() => {
-                let node = self.outline[idx].clone();
-                // Phần mở đầu không hiện tiêu đề "Mở đầu" trong nội dung —
-                // trong cây đề mục ghi "Mở đầu" là đủ, thân bắt đầu luôn
-                // bằng quốc hiệu, tiêu ngữ (góp ý user 02/12/2026).
-                if node.level != OutlineLevel::MoDau {
-                    ui.heading(node.display());
-                    ui.separator();
-                }
-                let section = section_lines(&self.lines, &self.outline, idx);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    if node.level == OutlineLevel::MoDau {
-                        // Đầu văn bản 2 cột như bản gốc: trái = cơ quan +
-                        // "Số:", phải = quốc hiệu + tiêu ngữ + ngày. Mỗi cột
-                        // là 1 cột dọc, mỗi ô căn giữa trong nửa của mình.
-                        // (egui không căn đều 2 bên được như Android nên
-                        // thân chỉ nối dòng cho liền mạch, mép phải vẫn
-                        // chưa đều được.)
-                        let pre = format_preamble(&section);
-                        ui.columns(2, |cols| {
-                            for row in &pre.header_rows {
-                                cols[0].vertical_centered(|ui| {
-                                    header_cell(ui, &row.left);
-                                });
-                                cols[1].vertical_centered(|ui| {
-                                    header_cell(ui, &row.right);
-                                });
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // Nội dung tối đa 680px, căn giữa (như bản Android).
+            let avail = ui.available_width();
+            let w = avail.min(680.0);
+            let pad = ((avail - w) / 2.0).max(0.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    ui.set_max_width(w);
+                    if self.show_full_text {
+                        for line in &self.lines {
+                            ui.label(egui::RichText::new(line).font(serif(self.font_size)));
+                        }
+                        return;
+                    }
+                    match self.selected {
+                        Some(idx) if idx < self.outline.len() => {
+                            let node = self.outline[idx].clone();
+                            // Phần mở đầu không hiện tiêu đề "Mở đầu" trong nội dung —
+                            // trong cây đề mục ghi "Mở đầu" là đủ, thân bắt đầu luôn
+                            // bằng quốc hiệu, tiêu ngữ (góp ý user 02/12/2026).
+                            if node.level != OutlineLevel::MoDau {
+                                ui.label(egui::RichText::new(node.display()).font(sans_bold(self.font_size + 2.0)));
+                                ui.add_space(6.0);
                             }
-                        });
-                        if !pre.type_line.is_empty() {
-                            ui.vertical_centered(|ui| {
-                                ui.label(egui::RichText::new(&pre.type_line).strong());
-                            });
+                            let section = section_lines(&self.lines, &self.outline, idx);
+                            if node.level == OutlineLevel::MoDau {
+                                // Đầu văn bản 2 cột như bản gốc: trái = cơ quan +
+                                // "Số:", phải = quốc hiệu + tiêu ngữ + ngày. Mỗi cột
+                                // là 1 cột dọc, mỗi ô căn giữa trong nửa của mình.
+                                // (egui không căn đều 2 bên được như Android nên
+                                // thân chỉ nối dòng cho liền mạch, mép phải vẫn
+                                // chưa đều được.)
+                                let pre = format_preamble(&section);
+                                ui.columns(2, |cols| {
+                                    for row in &pre.header_rows {
+                                        cols[0].vertical_centered(|ui| {
+                                            header_cell(ui, &row.left, self.font_size);
+                                        });
+                                        cols[1].vertical_centered(|ui| {
+                                            header_cell(ui, &row.right, self.font_size);
+                                        });
+                                    }
+                                });
+                                if !pre.type_line.is_empty() {
+                                    ui.add_space(8.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(egui::RichText::new(&pre.type_line).font(sans_bold(self.font_size + 1.0)));
+                                    });
+                                }
+                                if !pre.name.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(egui::RichText::new(&pre.name).font(sans_bold(self.font_size + 2.0)));
+                                    });
+                                    ui.add_space(8.0);
+                                }
+                                for (i, para) in pre.body.iter().enumerate() {
+                                    if i > 0 {
+                                        ui.add_space(10.0);
+                                    }
+                                    self.ui_para(ui, para);
+                                }
+                            } else {
+                                // Thân đã nối dòng thành đoạn (reflow) để đọc liền mạch.
+                                for (i, para) in format_section_body(&section).iter().enumerate() {
+                                    if i > 0 {
+                                        ui.add_space(10.0);
+                                    }
+                                    self.ui_para(ui, &para.text);
+                                }
+                            }
                         }
-                        if !pre.name.is_empty() {
-                            ui.vertical_centered(|ui| {
-                                ui.label(egui::RichText::new(&pre.name).strong());
-                            });
-                        }
-                        for para in pre.body {
-                            ui.label(&para);
-                        }
-                    } else {
-                        // Thân đã nối dòng thành đoạn (reflow) để đọc liền mạch.
-                        for para in format_section_body(&section) {
-                            ui.label(&para.text);
+                        _ => {
+                            ui.label("Chọn một Điều trong cây đề mục bên trái để xem nội dung.");
                         }
                     }
                 });
-            }
-            _ => {
-                ui.label("Chọn một Điều trong cây đề mục bên trái để xem nội dung.");
-            }
-        }
+            });
+        });
         self.ui_muse_assist(ui);
+    }
+
+    /// Màn hình trống: logo + tên app + nút mở file + gợi ý kéo-thả.
+    fn ui_empty(&mut self, ui: &mut egui::Ui) {
+        let t = tokens(self.theme);
+        ui.vertical_centered(|ui| {
+            ui.add_space(48.0);
+            if let Some(logo) = &self.logo {
+                ui.add(egui::Image::new((logo.id(), egui::vec2(72.0, 72.0))));
+            }
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new("Law Viewer").font(sans_bold(26.0)).color(t.accent));
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("Xem văn bản luật PDF / DOCX — cây đề mục Phần / Chương / Điều, tìm không dấu.")
+                    .color(t.muted),
+            );
+            ui.add_space(20.0);
+            if ui
+                .add(
+                    egui::Button::new(egui::RichText::new("Mở file PDF / DOCX").color(egui::Color32::WHITE))
+                        .fill(t.accent)
+                        .min_size(egui::vec2(220.0, 40.0)),
+                )
+                .clicked()
+            {
+                self.pick_file();
+            }
+            ui.add_space(12.0);
+            ui.label(
+                egui::RichText::new("hoặc kéo thả file vào cửa sổ • Ctrl+O")
+                    .small()
+                    .color(t.muted),
+            );
+        });
     }
 }
 
 impl eframe::App for LawViewerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Ctrl+O: mở hộp chọn file.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
+            self.pick_file();
+        }
+        // Kéo-thả file vào cửa sổ để mở (lấy file đầu tiên).
+        let dropped: Vec<PathBuf> = ctx
+            .input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if let Some(path) = dropped.into_iter().next() {
+            self.open_file(path);
+        }
+        // Áp theme/cỡ chữ khi đổi (mới mở app đã áp 1 lần ở `new`).
+        if self.theme != self.applied_theme || (self.font_size - self.applied_font_size).abs() > 0.01 {
+            ctx.set_visuals(visuals_for(self.theme));
+            apply_text_size(ctx, self.font_size);
+            self.applied_theme = self.theme;
+            self.applied_font_size = self.font_size;
+        }
+
+        let t = tokens(self.theme);
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Law Viewer");
-                ui.label("— xem văn bản luật PDF / DOCX");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Mở file PDF / DOCX").clicked() {
-                        self.pick_file();
-                    }
+                if let Some(logo) = &self.logo {
+                    ui.add(egui::Image::new((logo.id(), egui::vec2(28.0, 28.0))));
+                }
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Law Viewer").font(sans_bold(18.0)).color(t.accent));
+                    ui.label(
+                        egui::RichText::new("Văn bản luật PDF / DOCX")
+                            .small()
+                            .color(t.muted),
+                    );
                 });
-            });
-            ui.horizontal(|ui| {
+                ui.add_space(12.0);
                 ui.label("Tìm:");
-                let mut changed = false;
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .hint_text("gõ không dấu cũng được, vd: dieu 1, nhiem vu")
-                        .desired_width(320.0),
+                        .hint_text("Tìm trong đề mục — gõ không dấu cũng được, vd: dieu 1")
+                        .desired_width(280.0),
                 );
                 if resp.changed() {
-                    changed = true;
-                }
-                if changed {
                     self.search_folded = fold_vi(&self.search);
                 }
                 if !self.search.is_empty() && ui.button("✕").clicked() {
                     self.search.clear();
                     self.search_folded.clear();
                 }
-                ui.label(if ocr_available() { "OCR: bật" } else { "OCR: tắt (bản nhẹ)" });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Thứ tự thêm = ngược với thứ tự hiện (phải → trái).
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Mở file").color(egui::Color32::WHITE))
+                                .fill(t.accent),
+                        )
+                        .clicked()
+                    {
+                        self.pick_file();
+                    }
+                    for th in [Theme::Dark, Theme::Sepia, Theme::Light] {
+                        let selected = self.theme == th;
+                        let btn = if selected {
+                            egui::Button::new(egui::RichText::new(th.name()).color(egui::Color32::WHITE))
+                                .fill(t.accent)
+                        } else {
+                            egui::Button::new(th.name())
+                        };
+                        if ui.add(btn).clicked() {
+                            self.set_theme(th);
+                        }
+                    }
+                    if ui
+                        .add_enabled(self.font_size < FONT_MAX, egui::Button::new("A+"))
+                        .clicked()
+                    {
+                        self.set_font_size(self.font_size + 1.0);
+                    }
+                    ui.label(format!("{}", self.font_size as i32));
+                    if ui
+                        .add_enabled(self.font_size > FONT_MIN, egui::Button::new("A-"))
+                        .clicked()
+                    {
+                        self.set_font_size(self.font_size - 1.0);
+                    }
+                });
             });
         });
 
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.label(&self.status);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(&self.status).small().color(t.muted));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(if ocr_available() { "OCR: bật" } else { "OCR: tắt" })
+                            .small()
+                            .color(t.muted),
+                    );
+                    if let Some(idx) = self.selected {
+                        if idx < self.outline.len() {
+                            let node = &self.outline[idx];
+                            if node.level == OutlineLevel::Dieu {
+                                let total = self.outline.iter().filter(|n| n.level == OutlineLevel::Dieu).count();
+                                let pos = self.outline[..=idx]
+                                    .iter()
+                                    .filter(|n| n.level == OutlineLevel::Dieu)
+                                    .count();
+                                ui.label(
+                                    egui::RichText::new(format!("Điều {pos} / {total}"))
+                                        .small()
+                                        .color(t.muted),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(format!("Mục {} / {}", idx + 1, self.outline.len()))
+                                        .small()
+                                        .color(t.muted),
+                                );
+                            }
+                        }
+                    }
+                });
+            });
         });
 
         egui::SidePanel::left("outline")
@@ -568,31 +1095,83 @@ impl eframe::App for LawViewerApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             self.ui_content(ui);
         });
+
+        // Đang kéo file vào cửa sổ: hiện gợi ý thả file ở giữa màn hình.
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            egui::Area::new(egui::Id::new("drop-hint"))
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(t.accent)
+                        .inner_margin(egui::Margin::same(16.0))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("Thả file PDF / DOCX vào đây để mở")
+                                    .font(sans_bold(16.0))
+                                    .color(egui::Color32::WHITE),
+                            );
+                        });
+                });
+        }
     }
 }
 
-/// Phông tiếng Việt: thử Segoe UI / Tahoma / Arial (Windows), rồi
-/// DejaVu / Noto (Linux). Không có file nào thì dùng phông mặc định.
-/// Tái dùng từ TuVanBan-PC (`src/app.rs::setup_fonts`).
+/// Phông tiếng Việt + chữ đậm (family riêng — xem ghi chú đầu file).
+/// Sans: Segoe UI (Windows) / DejaVu Sans (Linux);
+/// Serif: Georgia (Windows) / DejaVu Serif (Linux).
 fn setup_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    let candidates = [
-        "C:\\Windows\\Fonts\\segoeui.ttf",
-        "C:\\Windows\\Fonts\\tahoma.ttf",
-        "C:\\Windows\\Fonts\\arial.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    let sans_pairs: [(&str, &str); 2] = [
+        ("C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\segoeuib.ttf"),
+        (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ),
     ];
-    for p in candidates {
-        if let Ok(bytes) = fs::read(p) {
-            fonts.font_data.insert("vn".to_owned(), egui::FontData::from_owned(bytes));
-            for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                if let Some(list) = fonts.families.get_mut(&fam) {
-                    list.insert(0, "vn".to_owned());
+    let serif_pairs: [(&str, &str); 2] = [
+        ("C:\\Windows\\Fonts\\georgia.ttf", "C:\\Windows\\Fonts\\georgiab.ttf"),
+        (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+        ),
+    ];
+    // Đăng ký 1 cặp (thường + đậm): family `regular`, family `bold`.
+    // `as_default` = true thì đưa `regular` lên đầu Proportional (chữ giao diện).
+    // File đậm thiếu thì family đậm trỏ lại file thường (không vỡ).
+    let register = |fonts: &mut egui::FontDefinitions,
+                        pairs: &[(&str, &str)],
+                        regular: &str,
+                        bold: &str,
+                        as_default: bool| {
+        for (reg, b) in pairs {
+            if let Ok(bytes) = fs::read(reg) {
+                fonts.font_data.insert(regular.to_owned(), egui::FontData::from_owned(bytes));
+                let bold_ok = match fs::read(b) {
+                    Ok(bold_bytes) => {
+                        fonts.font_data.insert(bold.to_owned(), egui::FontData::from_owned(bold_bytes));
+                        true
+                    }
+                    Err(_) => false,
+                };
+                if as_default {
+                    if let Some(list) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                        list.insert(0, regular.to_owned());
+                    }
+                } else {
+                    fonts.families.insert(
+                        egui::FontFamily::Name(regular.into()),
+                        vec![regular.to_owned()],
+                    );
                 }
+                fonts.families.insert(
+                    egui::FontFamily::Name(bold.into()),
+                    vec![if bold_ok { bold.to_owned() } else { regular.to_owned() }],
+                );
+                break;
             }
-            break;
         }
-    }
+    };
+    register(&mut fonts, &sans_pairs, "sans", "sans-bold", true);
+    register(&mut fonts, &serif_pairs, "serif", "serif-bold", false);
     ctx.set_fonts(fonts);
 }

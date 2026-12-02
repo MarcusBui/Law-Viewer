@@ -4,9 +4,29 @@ Xem văn bản luật PDF / DOCX có cây đề mục Phần / Chương / Mục 
 giao diện 2 cột như ảnh mẫu (trái: cây đề mục, phải: nội dung từng Điều).
 Rust + egui/eframe 0.29.1, offline, không license/khóa kích hoạt.
 
+Giao diện làm lại 02/12/2026: 3 chế độ đọc Sáng / Sepia / Tối, cỡ chữ
+14–20 lưu theo máy, thân serif (Georgia), nội dung tối đa 680px căn giữa,
+kéo-thả file vào cửa sổ để mở, Ctrl+O mở hộp chọn file. Bản release
+không hiện cửa sổ cmd kèm theo.
+
 ## 2 bản build
 
-### 1. Bản nhẹ (mặc định) — khuyên dùng cho luật có chữ sẵn
+### 1. Bản OCR (bản phát hành — CI build sẵn, khuyên dùng)
+
+```sh
+cargo build --release --features ocr
+```
+
+- Thêm feature `ocr`: giữ code OCR từ TuVanBan-PC — pdfium render tối đa
+  4 trang (đầu, 2, 3, cuối) thành ảnh rồi chạy Tesseract PSM 3, fallback PSM 6.
+- CI đóng gói sẵn ZIP gồm `law-viewer.exe` + `pdfium.dll` + `HUONG-DAN.txt`.
+- Cần thêm: Tesseract đã cài 1 lần trên máy (UB Mannheim,
+  github.com/UB-Mannheim/tesseract/wiki, lúc cài tick ngôn ngữ
+  Vietnamese). Chưa cài thì app báo rõ + có nút mở thẳng trang tải.
+- Code OCR tách qua trait `OcrEngine` (`src/extract.rs`) để sau này thay
+  bằng WinRT OCR có sẵn của Windows mà không sửa app.
+
+### 2. Bản nhẹ (mặc định) — chỉ dùng khi dev / không cần OCR
 
 ```sh
 cargo build --release
@@ -17,27 +37,16 @@ cargo build --release
 - File scan (trích text được < 50 ký tự) sẽ được báo rõ là bản scan,
   cần mở bằng bản OCR — app không lặng lẽ trả text rỗng.
 
-### 2. Bản OCR — cho file scan
-
-```sh
-cargo build --release --features ocr
-```
-
-- Thêm feature `ocr`: giữ code OCR từ TuVanBan-PC — pdfium render tối đa
-  4 trang (đầu, 2, 3, cuối) thành ảnh rồi chạy Tesseract PSM 6, fallback PSM 3.
-- Cần thêm: file `pdfium.dll` (bản win-x64, github.com/bblanchon/pdfium-binaries)
-  đặt cạnh exe, và Tesseract đã cài (tick ngôn ngữ Vietnamese).
-- Bộ cài nặng hơn hẳn (~40 MB khi kèm Tesseract portable + pdfium.dll,
-  theo số đo cũ của TuVanBan-PC) — chỉ dùng khi thật sự cần đọc file scan.
-- Code OCR tách qua trait `OcrEngine` (`src/extract.rs`) để sau này thay
-  bằng WinRT OCR có sẵn của Windows mà không sửa app.
-
 ## Dùng
 
-1. Bấm **Mở file PDF / DOCX**, chọn file luật.
+1. Bấm **Mở file PDF / DOCX**, chọn file luật — hoặc kéo-thả file vào
+   cửa sổ, hoặc bấm Ctrl+O.
 2. Cây đề mục bên trái: bấm Phần/Chương để gập/mở, bấm Điều để xem nội dung.
-3. Ô **Tìm**: gõ không dấu cũng được (vd `dieu 1`, `nhiem vu`).
+3. Ô **Tìm** trên thanh top: gõ không dấu cũng được (vd `dieu 1`, `nhiem vu`).
 4. Tick **Xem toàn văn** để xem hết thay vì chỉ Điều đang chọn.
+5. Chế độ đọc **Sáng / Sepia / Tối** + cỡ chữ **A- / A+** (14–20) ở góc
+   phải thanh top — lưu theo máy (`%APPDATA%\LawViewer\settings.txt`).
+6. Thanh trạng thái dưới cho biết đang ở Điều mấy / tổng số Điều + OCR bật/tắt.
 
 ## Nhờ Muse đọc hộ (luồng thủ công qua chat — KHÔNG phải API tự động)
 

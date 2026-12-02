@@ -1,5 +1,12 @@
 //! Law Viewer (Windows) — xem văn bản luật PDF/DOCX có cây đề mục.
-//! Không license/khóa kích hoạt, không kèm OCR mặc định (xem README).
+//! Không license/khóa kích hoạt. Bản phát hành kèm OCR (pdfium.dll +
+//! Tesseract cài 1 lần) — xem README.
+//!
+//! Không hiện cửa sổ cmd kèm theo: bản release chạy với subsystem
+//! "windows" (dòng `windows_subsystem` dưới). Bản debug giữ console
+//! để còn thấy log khi chạy `cargo test` / `cargo run`.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod extract;
