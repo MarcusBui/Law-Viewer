@@ -60,6 +60,22 @@ object OutlineParser {
         return raw.trim()
     }
 
+    /** Số trang đứng một mình, vd: "1", "12", "- 2 -", "– 3 –". */
+    fun isPageNumber(line: String): Boolean {
+        val t = line.trim()
+        if (t.isEmpty()) return false
+        if (t.all { it.isDigit() } && t.length <= 3) return true
+        if (Regex("""^[-–—]?\s*\d{1,3}\s*[-–—]?$""").matches(t)) return true
+        // "Trang 2" (chân trang một số file).
+        return Regex("""^trang\s+\d{1,3}$""").containsMatchIn(foldVi(t))
+    }
+
+    /** Chân trang Công báo, vd "CÔNG BÁO/SỐ 563/Ngày 26-10-2026 4". */
+    fun isCongBaoFooter(line: String): Boolean {
+        val folded = foldVi(line.trim())
+        return folded.startsWith("cong bao") && folded.contains("ngay")
+    }
+
     /** true nếu dòng là header/footer chạy trang, cần bỏ trước khi parse. */
     fun isHeaderFooter(line: String): Boolean {
         val t = line.trim()
@@ -71,10 +87,20 @@ object OutlineParser {
             folded.contains("doc lap") && folded.contains("tu do") && folded.contains("hanh phuc") -> true
             folded.startsWith("so:") && folded.contains("vbh") -> true
             Regex("""^ha noi,?\s+ngay\s+\d+""", IC).containsMatchIn(t) -> true
-            // Số trang đứng một mình, vd: "1", "12".
-            t.all { it.isDigit() } && t.length <= 3 -> true
+            isPageNumber(t) -> true
+            isCongBaoFooter(t) -> true
             else -> false
         }
+    }
+
+    /**
+     * Dòng rác trong phần mở đầu: chỉ số trang và chân trang Công báo.
+     * Quốc hiệu, tiêu ngữ, số hiệu, ngày, tên văn bản KHÔNG phải rác — chúng
+     * là nội dung phần mở đầu và phải giữ lại để viewer hiển thị.
+     */
+    fun isPreambleJunk(line: String): Boolean {
+        val t = line.trim()
+        return t.isEmpty() || isPageNumber(t) || isCongBaoFooter(t)
     }
 
     private fun isAllCapsTitle(s: String): Boolean {
@@ -113,10 +139,16 @@ object OutlineParser {
 
     /**
      * Parse toàn bộ text thành cây đề mục, giữ nguyên thứ tự xuất hiện.
-     * Chỉ trả Phần/Chương/Mục/Điều (level 1–4); Khoản/Điểm nằm trong thân Điều.
+     * Chỉ trả Phần/Chương/Mục/Điều (level 1–4) + phần mở đầu (level 0,
+     * "Lời mở đầu"); Khoản/Điểm nằm trong thân Điều.
+     *
+     * Phần mở đầu = text trước nút đầu tiên (quốc hiệu, tiêu ngữ, cơ quan,
+     * số hiệu, ngày, tên văn bản) — trước đây bị bỏ hẳn nên viewer mất quốc
+     * hiệu tiêu ngữ. Nó thành nút riêng để viewer hiển thị đầu tiên và user
+     * nhảy tới được như các Điều khác.
      */
     fun parseOutline(rawText: String): List<LawNode> {
-        val text = Normalizer.normalize(rawText, Normalizer.Form.NFC)
+        val text = Normalizer.normalize(cleanExtractedText(rawText), Normalizer.Form.NFC)
         val lines = text.lines()
             .map { it.trim().split(Regex("\\s+")).joinToString(" ") }
         val nodes = mutableListOf<LawNode>()
@@ -199,7 +231,17 @@ object OutlineParser {
             }
             i++
         }
-        return nodes
+        // Phần mở đầu: có nội dung thật trước nút đầu tiên thì thêm nút riêng.
+        if (nodes.isNotEmpty()) {
+            val firstLine = nodes[0].lineNo.coerceAtMost(lines.size)
+            val hasContent = lines.subList(0, firstLine).any { !isPreambleJunk(it) }
+            if (hasContent) {
+                nodes.add(0, LawNode(level = 0, number = "", title = "Lời mở đầu", lineNo = 0))
+            }
+        }
+        // Viết hoa chữ cái đầu tiêu đề ("về..." → "Về..."), giữ giống hệt bản
+        // Windows — font một số file PDF trích chữ "Về" thành "v ề" viết thường.
+        return nodes.map { it.copy(title = capitalizeTitle(it.title)) }
     }
 
     /**
@@ -212,6 +254,12 @@ object OutlineParser {
      * thấy rõ ở Nghị quyết 04.2025: "Điều 1. Phạm vi điều chỉnh" hiện 2 lần
      * liền). Tiêu đề có thể trải 2 dòng trong PDF (vd Điều 2 của NQ 04.2025),
      * nên bỏ dần từng dòng đầu chừng nào chúng còn là tiền tố của tiêu đề.
+     *
+     * Đồng thời LỌC header/footer chạy trang khỏi thân từng Điều (số trang
+     * "2", "- 2 -", chân trang "CÔNG BÁO/SỐ 563/Ngày 26-10-2026 4"...) —
+     * trước đây sectionBodies không lọc gì nên chúng dính lung tung giữa nội
+     * dung. Phần mở đầu chỉ lọc số trang + Công báo (quốc hiệu, tiêu ngữ,
+     * số, ngày, tên văn bản phải giữ lại).
      */
     fun sectionBodies(rawText: String, nodes: List<LawNode>): List<String> {
         val lines = Normalizer.normalize(rawText, Normalizer.Form.NFC).lines()
@@ -221,7 +269,12 @@ object OutlineParser {
                 node.lineNo.coerceAtMost(lines.size),
                 end.coerceAtMost(lines.size),
             )
-            section.drop(dropHeadingLines(section, node)).joinToString("\n").trim()
+            val kept = if (node.level == 0) {
+                section.filter { !isPreambleJunk(it) }
+            } else {
+                section.filter { !isHeaderFooter(it) }
+            }
+            kept.drop(dropHeadingLines(kept, node)).joinToString("\n").trim()
         }
     }
 

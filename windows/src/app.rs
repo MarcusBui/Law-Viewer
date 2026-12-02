@@ -21,6 +21,8 @@ pub struct LawViewerApp {
     file_name: Option<String>,
     file_path: Option<PathBuf>,
     scan_suspect: bool,
+    /// Text layer có vẻ là OCR rác của máy scan (đủ chữ nhưng toàn ký tự lạ).
+    garbage_layer: bool,
     // --- "Nhờ Muse đọc hộ" (luồng thủ công qua chat, không phải API) ---
     /// Số trang PDF (1-based) để xuất PNG. App chưa map Điều→số trang nên
     /// user nhập theo file PDF gốc.
@@ -57,6 +59,7 @@ impl Default for LawViewerApp {
             file_name: None,
             file_path: None,
             scan_suspect: false,
+            garbage_layer: false,
             muse_page_no: 1,
             muse_warned: false,
             muse_show_warning: false,
@@ -93,6 +96,7 @@ impl LawViewerApp {
         self.show_full_text = false;
         self.file_path = Some(path.clone());
         self.scan_suspect = false;
+        self.garbage_layer = false;
         self.muse_show_warning = false;
         self.muse_export_dir = None;
         self.muse_status.clear();
@@ -132,6 +136,7 @@ impl LawViewerApp {
                 let n_dieu = self.outline.iter().filter(|n| n.level == OutlineLevel::Dieu).count();
                 self.file_name = Some(name);
                 self.scan_suspect = e.scan_suspect;
+                self.garbage_layer = e.garbage_layer;
                 self.status = format!(
                     "{} — {} đề mục ({} Điều), {} dòng. {}",
                     self.file_name.as_deref().unwrap_or(""),
@@ -140,7 +145,14 @@ impl LawViewerApp {
                     self.lines.len(),
                     e.method
                 );
-                if e.scan_suspect {
+                if e.garbage_layer {
+                    self.error = Some(
+                        "Text trong file này có vẻ bị lỗi (nhiều ký tự lạ — có thể \
+                        do máy scan tự nhận dạng sai). Bản nhẹ này không kèm OCR; \
+                        hãy mở bằng bản OCR (cargo build --release --features ocr)."
+                            .into(),
+                    );
+                } else if e.scan_suspect {
                     self.error = Some(
                         "File trích được rất ít chữ — có thể là bản scan. \
                         Bản nhẹ này không kèm OCR; hãy mở bằng bản OCR \

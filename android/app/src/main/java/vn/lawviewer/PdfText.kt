@@ -75,10 +75,10 @@ class PdfBoxTextExtractor(private val context: Context) : PdfTextExtractor {
                     stripper.startPage = i + 1
                     stripper.endPage = i + 1
                     val t = try {
-                        // Sửa dấu chấm dưới bị trích thành "•" rời (xem TextClean.kt):
-                        // "Hiệ• u lự• c" → "Hiệu lực". Làm ngay lúc trích để text
-                        // lưu vào máy + cây đề mục đều sạch ngay từ đầu.
-                        repairDotBelow(stripper.getText(doc))
+                        // Sửa lỗi trích text tiếng Việt ngay lúc trích để text
+                        // lưu vào máy + cây đề mục đều sạch ngay từ đầu
+                        // (xem TextClean.kt): "Hiê• u" → "Hiệu", "v ề" → "về".
+                        cleanExtractedText(stripper.getText(doc))
                     } catch (e: Exception) {
                         ""
                     }

@@ -52,10 +52,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.TextIndent
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -367,6 +372,7 @@ private fun OutlineList(
         itemsIndexed(nodes) { _, node ->
             val index = allNodes.indexOf(node)
             val indent = when (node.level) {
+                0 -> 0.dp
                 1 -> 0.dp
                 2 -> 12.dp
                 3 -> 24.dp
@@ -416,9 +422,12 @@ private fun ContentList(
                 ),
             )
             Spacer(modifier = Modifier.height(6.dp))
-            // Thân văn bản: serif, cỡ chữ theo chế độ đọc (15/16/18).
+            // Thân văn bản: serif, cỡ chữ theo chế độ đọc (15/16/18), căn đều.
+            // Khoản/Điểm thụt đầu dòng treo như bản gốc: dòng nối tiếp thẳng
+            // hàng với chữ sau "1."/"a)", không tụt về lề trái.
+            val annotatedBody = remember(section.body) { buildBodyAnnotated(section.body) }
             Text(
-                section.body,
+                annotatedBody,
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontSize = fontSize.sp,
                     lineHeight = (fontSize * 1.625f).sp,
@@ -440,10 +449,42 @@ private fun ContentList(
     }
 }
 
+/**
+ * Thân Điều thành AnnotatedString với thụt đầu dòng treo như bản gốc:
+ * - Khoản ("1. ..."): dòng đầu ở lề, dòng nối thụt 24sp (thẳng hàng với chữ
+ *   sau "1.").
+ * - Điểm ("a) ..."): dòng đầu thụt 24sp, dòng nối thụt 48sp (thẳng hàng với
+ *   chữ sau "a)").
+ * - Đoạn thường: không thụt.
+ */
+private fun buildBodyAnnotated(body: String): AnnotatedString {
+    return buildAnnotatedString {
+        val lines = body.lines()
+        lines.forEachIndexed { idx, line ->
+            val indent = when {
+                Regex("""^\d+\.\s""").containsMatchIn(line) ->
+                    TextIndent(firstLine = 0.sp, restLine = 24.sp)
+                Regex("""^[a-z]\)\s""").containsMatchIn(line) ->
+                    TextIndent(firstLine = 24.sp, restLine = 48.sp)
+                else -> null
+            }
+            if (indent != null) {
+                withStyle(ParagraphStyle(textIndent = indent)) { append(line) }
+            } else {
+                append(line)
+            }
+            if (idx < lines.lastIndex) append("\n")
+        }
+    }
+}
+
 /** Card "Nhờ Muse đọc hộ" — chỉ hiện khi Điều đang xem khó đọc (file scan). */
 @Composable
 private fun MuseHelpCard(vm: LawViewModel, section: Int, museBusy: Boolean) {
     val context = LocalContext.current
+    val doc by vm.currentDoc.collectAsState()
+    val ocrInstalling by vm.ocrInstalling.collectAsState()
+    val needsOcr = doc?.needsOcr == true
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -451,7 +492,8 @@ private fun MuseHelpCard(vm: LawViewModel, section: Int, museBusy: Boolean) {
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
-                "Trang này trích text được ít chữ (file scan).",
+                if (needsOcr) "Luật này cần OCR (text trích được ít chữ hoặc bị lỗi)."
+                else "Trang này trích text được ít chữ (file scan).",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
@@ -463,6 +505,17 @@ private fun MuseHelpCard(vm: LawViewModel, section: Int, museBusy: Boolean) {
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
             )
             Spacer(modifier = Modifier.height(8.dp))
+            // Luật chưa OCR xong (user bấm "Để sau" lúc import, hoặc text layer
+            // rác): cho OCR lại ngay tại đây thay vì phải xóa rồi import lại.
+            if (needsOcr) {
+                Row {
+                    Button(
+                        onClick = { vm.ocrCurrentDoc(context) },
+                        enabled = !ocrInstalling && !museBusy,
+                    ) { Text(if (ocrInstalling) "Đang OCR..." else "OCR lại bằng Tesseract") }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             Row {
                 Button(
                     onClick = { vm.onMuseHelpClicked(context, section) },

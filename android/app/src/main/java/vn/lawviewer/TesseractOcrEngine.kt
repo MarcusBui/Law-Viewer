@@ -38,8 +38,9 @@ import kotlinx.coroutines.withContext
  *   OCR đầu tiên (cần mạng lần đó), lưu ở files/tessdata/, kiểm tra SHA-256
  *   rồi mới dùng; các lần sau chạy offline hoàn toàn.
  * - Render trang ở 300 DPI (rộng 2480px cho A4 dọc) + xám/tăng tương phản
- *   trước khi đưa cho Tesseract; PSM 6 (1 khối text đồng nhất — luật là
- *   văn bản 1 cột), LSTM only, giữ khoảng trắng giữa các từ.
+ *   trước khi đưa cho Tesseract; PSM 3 (tự động — luật có đầu trang 2 cột
+ *   nên PSM 6 đọc sai vài chỗ, vd "Hướng dân" thay vì "Hướng dẫn"), LSTM
+ *   only, giữ khoảng trắng giữa các từ.
  */
 class TesseractOcrEngine(context: Context) : OcrEngine {
     override val isAvailable: Boolean = true
@@ -155,7 +156,12 @@ class TesseractOcrEngine(context: Context) : OcrEngine {
                 if (!api.init(appContext.filesDir.absolutePath, "vie", TessBaseAPI.OEM_LSTM_ONLY)) {
                     error("Không khởi động được Tesseract.")
                 }
-                api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SINGLE_BLOCK
+                // PSM 3 (tự động): luật có đầu trang 2 cột nên PSM 6 đọc sai
+                // vài chỗ ("Hướng dân", "chât lượng", "Pó6" thay vì
+                // "4313/C09-P6") — đã đo trên file thật 4313/C09-P6
+                // (02/12/2026), PSM 3 sạch hơn PSM 6 một chút. Giữ giống
+                // bản Windows (PSM 3 trước).
+                api.pageSegMode = TessBaseAPI.PageSegMode.PSM_AUTO
                 api.setVariable("preserve_interword_spaces", "1")
                 val sb = StringBuilder()
                 for (idx in indices) {

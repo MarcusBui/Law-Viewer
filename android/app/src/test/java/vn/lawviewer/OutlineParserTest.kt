@@ -29,29 +29,32 @@ class OutlineParserTest {
     """.trimIndent()
 
     @Test
-    fun blhsSample_parses1Phan1Chuong3Dieu() {
+    fun blhsSample_parsesPreamble1Phan1Chuong3Dieu() {
         val nodes = OutlineParser.parseOutline(blhsSample)
-        assertEquals(5, nodes.size)
+        assertEquals(6, nodes.size)
+        // Nút đầu là phần mở đầu (quốc hiệu, tiêu ngữ, số, ngày, tên văn bản).
+        assertEquals(0, nodes[0].level)
+        assertEquals("Lời mở đầu", nodes[0].title)
         assertEquals(1, nodes.count { it.level == 1 })
         assertEquals(1, nodes.count { it.level == 2 })
         assertEquals(3, nodes.count { it.level == 4 })
 
-        val phan = nodes[0]
+        val phan = nodes[1]
         assertEquals(1, phan.level)
         assertEquals("1", phan.number)
         assertEquals("NHỮNG QUY ĐỊNH CHUNG", phan.title)
 
-        val chuong = nodes[1]
+        val chuong = nodes[2]
         assertEquals(2, chuong.level)
         assertEquals("I", chuong.number)
         assertEquals("ĐIỀU KHOẢN CƠ BẢN", chuong.title)
 
-        assertEquals("1", nodes[2].number)
-        assertEquals("Nhiệm vụ của Bộ luật Hình sự", nodes[2].title)
-        assertEquals("2", nodes[3].number)
-        assertEquals("Cơ sở của trách nhiệm hình sự", nodes[3].title)
-        assertEquals("3", nodes[4].number)
-        assertEquals("Nguyên tắc xử lý", nodes[4].title)
+        assertEquals("1", nodes[3].number)
+        assertEquals("Nhiệm vụ của Bộ luật Hình sự", nodes[3].title)
+        assertEquals("2", nodes[4].number)
+        assertEquals("Cơ sở của trách nhiệm hình sự", nodes[4].title)
+        assertEquals("3", nodes[5].number)
+        assertEquals("Nguyên tắc xử lý", nodes[5].title)
     }
 
     @Test
@@ -80,8 +83,12 @@ class OutlineParserTest {
             Điều 1. Nhiệm vụ của Bộ luật Hình sự
         """.trimIndent()
         val nodes = OutlineParser.parseOutline(text)
-        assertEquals(1, nodes.size)
-        assertEquals("1", nodes[0].number)
+        // Đầu văn bản là phần mở đầu (level 0), không phải đề mục Phần/Chương.
+        assertEquals(2, nodes.size)
+        assertEquals(0, nodes[0].level)
+        assertEquals("Lời mở đầu", nodes[0].title)
+        assertEquals(4, nodes[1].level)
+        assertEquals("1", nodes[1].number)
     }
 
     @Test
@@ -107,14 +114,18 @@ class OutlineParserTest {
         val nodes = OutlineParser.parseOutline(blhsSample)
         val bodies = OutlineParser.sectionBodies(blhsSample, nodes)
         assertEquals(nodes.size, bodies.size)
+        // Thân phần mở đầu GIỮ quốc hiệu, tiêu ngữ, số, ngày, tên văn bản.
+        assertTrue(bodies[0].contains("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"))
+        assertTrue(bodies[0].contains("Độc lập - Tự do - Hạnh phúc"))
+        assertTrue(bodies[0].contains("BỘ LUẬT HÌNH SỰ"))
         // Thân Phần/Chương chỉ có dòng tiêu đề → bỏ hết (Phần "thứ nhất" khớp
         // nút số 1 dù displayTitle ghi "Phần thứ 1. ...").
-        assertTrue(bodies[0].isEmpty())
         assertTrue(bodies[1].isEmpty())
-        assertTrue(bodies[2].contains("Bộ luật Hình sự có nhiệm vụ"))
+        assertTrue(bodies[2].isEmpty())
+        assertTrue(bodies[3].contains("Bộ luật Hình sự có nhiệm vụ"))
         // Thân Điều 2 KHÔNG còn dòng tiêu đề: viewer đã hiển thị displayTitle
         // làm tiêu đề in đậm, giữ lại sẽ lặp 2 lần (xấu, như NQ 04.2025).
-        assertTrue(!bodies[3].contains("Điều 2."))
+        assertTrue(!bodies[4].contains("Điều 2."))
     }
 
     @Test
@@ -133,6 +144,90 @@ class OutlineParserTest {
         assertTrue(bodies[0].startsWith("1. “Người phạm tội"))
         assertTrue(!bodies[0].contains("khoản 1 Điều 51"))
         assertTrue(bodies[1].contains("Nội dung Điều 3."))
+    }
+
+    @Test
+    fun sectionBodies_filtersPageNumbersAndCongBao() {
+        // Thông tư 172.2026.TT-BCA: chân trang Công báo lọt giữa Điều 2–3,
+        // số trang đứng một mình — cả 2 phải biến khỏi thân Điều.
+        val text = """
+            BỘ CÔNG AN
+            CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
+            Độc lập - Tự do - Hạnh phúc
+            Số: 172/2026/TT-BCA
+            Hà Nội, ngày 07 tháng 10 năm 2026
+            THÔNG TƯ
+            Chương I. QUY ĐỊNH CHUNG
+            Điều 1. Phạm vi điều chỉnh
+            Nội dung điều 1.
+            Điều 2. Đối tượng áp dụng
+            Nội dung điều 2.
+            CÔNG BÁO/SỐ 563/Ngày 26-10-2026 4
+            2
+            - 3 -
+            Trang 5
+            Nội dung tiếp theo của điều 2.
+            Điều 3. Giải thích từ ngữ
+            Nội dung điều 3.
+        """.trimIndent()
+        val nodes = OutlineParser.parseOutline(text)
+        assertEquals(5, nodes.size)
+        assertEquals(0, nodes[0].level)
+        val bodies = OutlineParser.sectionBodies(text, nodes)
+        assertEquals(5, bodies.size)
+        // Phần mở đầu giữ số hiệu + tên văn bản.
+        assertTrue(bodies[0].contains("Số: 172/2026/TT-BCA"))
+        assertTrue(bodies[0].contains("THÔNG TƯ"))
+        // Thân Điều 2 giữ nội dung thật, bỏ hết số trang + chân Công báo.
+        val dieu2 = bodies[3]
+        assertTrue(dieu2.contains("Nội dung điều 2."))
+        assertTrue(dieu2.contains("Nội dung tiếp theo của điều 2."))
+        assertTrue(!dieu2.contains("CÔNG BÁO"))
+        assertTrue(!dieu2.contains("- 3 -"))
+        assertTrue(!dieu2.contains("Trang 5"))
+    }
+
+    @Test
+    fun titleCapitalizedAndSplitSyllableJoined() {
+        // Nghị quyết 04/2025: font tách "Về" thành "v ề" viết thường.
+        assertEquals("về các tình tiết", repairSplitSyllable("v ề các tình tiết"))
+        assertEquals("Về các tình tiết", capitalizeTitle("về các tình tiết"))
+        val nodes = OutlineParser.parseOutline(
+            "Điều 2. v ề các tình tiết giảm nhẹ trách nhiệm hình sự quy định tại\n" +
+                "khoản 1 Điều 51 của Bộ luật Hình sự\n" +
+                "Điều 3. về tình tiết giảm nhẹ trách nhiệm hình sự quy định tại khoản 2\n" +
+                "Điều 51 của Bộ luật Hình sự\n",
+        )
+        assertEquals(2, nodes.size)
+        assertEquals(
+            "Về các tình tiết giảm nhẹ trách nhiệm hình sự quy định tại khoản 1 Điều 51 của Bộ luật Hình sự",
+            nodes[0].title,
+        )
+        // Dòng nối "Điều 51 của Bộ luật Hình sự" bắt đầu bằng chữ hoa nên
+        // KHÔNG gộp vào tiêu đề (quy tắc nối chỉ gộp dòng bắt đầu chữ thường,
+        // giữ giống hệt bản Windows) — nó thành dòng đầu thân Điều 3.
+        assertEquals(
+            "Về tình tiết giảm nhẹ trách nhiệm hình sự quy định tại khoản 2",
+            nodes[1].title,
+        )
+        // Tiêu đề đã lưu trước bản sửa cũng sạch lúc hiển thị (không cần import lại).
+        val cached = LawNode(level = 4, number = "2", title = "v ề các tình tiết", lineNo = 0)
+        assertEquals("Về các tình tiết", cached.cleaned().title)
+        assertEquals("Điều 2. Về các tình tiết", cached.cleaned().displayTitle)
+    }
+
+    @Test
+    fun isGarbageTextLayer_detectsCanonGarbageLayer() {
+        // Văn bản 4313/C09-P6: layer do máy scan Canon OCR, toàn ký tự lạ.
+        val garbageLine = "BQ C0NG AN c0NG H0A xA HQr cHU NGHiA vrEr NAM j3.S0 B0 C09-P6 { | € 4O84"
+        val garbage = List(10) { garbageLine }.joinToString("\n")
+        assertTrue(isGarbageTextLayer(garbage))
+        // Text sạch (NQ 04.2025) thì không bị nhận nhầm.
+        val cleanLine = "Bộ luật Hình sự có nhiệm vụ bảo vệ chủ quyền quốc gia và trật tự an toàn xã hội."
+        val clean = List(10) { cleanLine }.joinToString("\n")
+        assertTrue(!isGarbageTextLayer(clean))
+        // Text quá ngắn thì không kết luận (tránh nhận nhầm).
+        assertTrue(!isGarbageTextLayer(garbageLine))
     }
 
     @Test

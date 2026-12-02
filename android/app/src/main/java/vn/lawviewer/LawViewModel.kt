@@ -292,6 +292,22 @@ class LawViewModel(private val repo: LawRepository) : ViewModel() {
         runOcr(context, scan, engine)
     }
 
+    /**
+     * OCR lại luật đang mở (đã import trước đó nhưng cần OCR: user bấm "Để
+     * sau" ở hộp thoại import, hoặc luật có text layer rác). Dùng chung luồng
+     * runOcr với import — OCR xong mở lại luật.
+     */
+    fun ocrCurrentDoc(context: Context) {
+        val doc = _currentDoc.value ?: return
+        if (!doc.needsOcr) return
+        val engine = OcrEngines.load(context)
+        if (!engine.isAvailable) {
+            _toast.value = "Máy này không dùng được OCR."
+            return
+        }
+        runOcr(context, ImportResult.ScanDetected(doc, doc.pageCount), engine)
+    }
+
     private fun runOcr(context: Context, scan: ImportResult.ScanDetected, engine: OcrEngine) {
         viewModelScope.launch {
             _ocrInstalling.value = true

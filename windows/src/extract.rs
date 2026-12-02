@@ -8,7 +8,7 @@
 //!   lẽ trả text rỗng.
 //! - Feature `ocr`: thêm `OcrEngine` (mặc định `TesseractEngine`, tái dùng
 //!   code TuVanBan-PC: pdfium render tối đa 4 trang đầu/cuối, Tesseract
-//!   PSM 6 rồi fallback PSM 3). Trait này để sau thay bằng WinRT OCR
+//!   PSM 3 rồi fallback PSM 6). Trait này để sau thay bằng WinRT OCR
 //!   có sẵn của Windows mà không sửa app.
 //!
 //! DOCX: đọc `word/document.xml` trong zip, trả về từng đoạn kèm style
@@ -51,6 +51,10 @@ pub struct Extracted {
     pub method: String,
     /// true khi text trích được quá ít — có thể là file scan.
     pub scan_suspect: bool,
+    /// true khi text layer có vẻ là OCR rác của máy scan (vd Canon tự nhận
+    /// dạng sai, 28% từ nghi — xem outline::is_garbage_text_layer): đủ chữ
+    /// nhưng toàn ký tự lạ, không được tin layer này mà phải OCR lại.
+    pub garbage_layer: bool,
 }
 
 impl Extracted {
@@ -64,12 +68,14 @@ impl Extracted {
             .collect();
         let alpha = text.chars().filter(|c| c.is_alphanumeric()).count();
         Extracted {
-            text,
+            text: text.clone(),
             paragraphs,
             method: method.into(),
             // Ngưỡng scan: dưới MIN_TEXT_CHARS ký tự chữ/số thì gần như
             // chắc chắn không có lớp chữ (file scan / PDF rỗng).
             scan_suspect: alpha < MIN_TEXT_CHARS,
+            // Layer rác: đủ chữ nhưng nhiều ký tự lạ (máy scan tự OCR sai).
+            garbage_layer: crate::outline::is_garbage_text_layer(&text),
         }
     }
 }
@@ -104,15 +110,17 @@ pub fn extract_pdf(path: &Path) -> Result<Extracted, String> {
     if out.scan_suspect {
         // Không trả text rỗng lặng lẽ: báo rõ để app hiển thị hướng dẫn bật OCR.
         out.method = "PDF (có thể là bản scan — trích text được rất ít)".into();
+    } else if out.garbage_layer {
+        out.method = "PDF (text layer có vẻ bị lỗi — nhiều ký tự lạ)".into();
     }
     Ok(out)
 }
 
-/// Trích text PDF rồi, nếu là file scan, OCR bù (chỉ có khi bật feature `ocr`).
-/// Mặc định trả Err rõ ràng để app báo user bật bản OCR.
+/// Trích text PDF rồi, nếu là file scan hoặc text layer rác, OCR bù
+/// (chỉ có khi bật feature `ocr`). Mặc định trả Err rõ ràng để app báo user.
 pub fn extract_pdf_with_ocr_fallback(path: &Path) -> Result<Extracted, String> {
     let first = extract_pdf(path)?;
-    if !first.scan_suspect {
+    if !first.scan_suspect && !first.garbage_layer {
         return Ok(first);
     }
     #[cfg(feature = "ocr")]
@@ -125,6 +133,13 @@ pub fn extract_pdf_with_ocr_fallback(path: &Path) -> Result<Extracted, String> {
     }
     #[cfg(not(feature = "ocr"))]
     {
+        if first.garbage_layer {
+            return Err("Text trong file này có vẻ bị lỗi (nhiều ký tự lạ — có thể \
+                do máy scan tự nhận dạng sai). Bản nhẹ này không kèm OCR. Hãy mở \
+                lại bằng bản OCR (build: cargo build --release --features ocr) \
+                hoặc dùng file PDF có lớp chữ tốt."
+                .into());
+        }
         Err("File này có vẻ là bản scan (trích text được rất ít chữ). \
             Bản nhẹ này không kèm OCR. Hãy mở lại bằng bản OCR \
             (build: cargo build --release --features ocr) hoặc dùng file PDF có lớp chữ."
@@ -308,13 +323,16 @@ impl TesseractEngine {
     }
 
     fn run_tess(t: &Tess, img: &Path) -> Result<String, String> {
-        // PSM 6 trước; đọc được quá ít chữ thì thử lại PSM 3.
-        let first = run_tess_psm(t, img, 6)?;
+        // PSM 3 trước (tự động); đọc được quá ít chữ thì thử lại PSM 6.
+        // Luật có đầu trang 2 cột nên PSM 6 đọc sai vài chỗ ("Hướng dân",
+        // "chât lượng", "Pó6" thay vì "4313/C09-P6") — đã đo trên file thật
+        // 4313/C09-P6 (02/12/2026), PSM 3 sạch hơn PSM 6 một chút.
+        let first = run_tess_psm(t, img, 3)?;
         let n = first.chars().filter(|c| c.is_alphanumeric()).count();
         if n >= 20 {
             return Ok(first);
         }
-        match run_tess_psm(t, img, 3) {
+        match run_tess_psm(t, img, 6) {
             Ok(second)
                 if second.chars().filter(|c| c.is_alphanumeric()).count() > n =>
             {

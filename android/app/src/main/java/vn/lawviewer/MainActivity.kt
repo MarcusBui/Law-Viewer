@@ -63,21 +63,33 @@ fun AppRoot(vm: LawViewModel) {
     }
 
     // File scan vừa import: hỏi user có bật module OCR không (xem OcrEngine.kt).
+    // Text layer rác (badLayer) cũng hỏi OCR lại — nội dung khác nhau.
     scan?.let { s ->
         AlertDialog(
             onDismissRequest = { vm.dismissScanDialog() },
-            title = { Text("File này là bản scan") },
+            title = {
+                Text(
+                    if (s.badLayer) "Text trong file có vẻ bị lỗi"
+                    else "File này là bản scan",
+                )
+            },
             text = {
                 Text(
-                    "Trích text được quá ít chữ (${s.pageCount} trang), có thể là file scan. " +
-                        "Bật OCR tiếng Việt (Tesseract, lần đầu tải dữ liệu 531 KB, cần mạng) để đọc file này?",
+                    if (s.badLayer) {
+                        "Text trích được có nhiều ký tự lạ (${s.pageCount} trang) — có thể do " +
+                            "máy scan tự nhận dạng sai rồi nhúng vào file. Bật OCR tiếng Việt " +
+                            "(Tesseract, lần đầu tải dữ liệu 531 KB, cần mạng) để đọc lại file này?"
+                    } else {
+                        "Trích text được quá ít chữ (${s.pageCount} trang), có thể là file scan. " +
+                            "Bật OCR tiếng Việt (Tesseract, lần đầu tải dữ liệu 531 KB, cần mạng) để đọc file này?"
+                    },
                 )
             },
             confirmButton = {
                 TextButton(
                     onClick = { vm.enableOcrForScan(context) },
                     enabled = !ocrInstalling,
-                ) { Text(if (ocrInstalling) "Đang OCR..." else "Bật OCR") }
+                ) { Text(if (ocrInstalling) "Đang OCR..." else if (s.badLayer) "OCR lại" else "Bật OCR") }
             },
             dismissButton = {
                 TextButton(onClick = { vm.dismissScanDialog() }) { Text("Để sau") }

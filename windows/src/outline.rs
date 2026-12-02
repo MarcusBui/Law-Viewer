@@ -22,6 +22,10 @@ pub enum OutlineLevel {
     Dieu = 3,
     Khoan = 4,
     Diem = 5,
+    /// Phần mở đầu: quốc hiệu, tiêu ngữ, cơ quan, số hiệu, ngày, tên văn
+    /// bản — không phải cấp trong hệ thống Phần/Chương/Mục/Điều nên đứng
+    /// riêng (giữ giống bản Android: level 0, nút "Lời mở đầu").
+    MoDau = 6,
 }
 
 impl OutlineLevel {
@@ -33,11 +37,15 @@ impl OutlineLevel {
             OutlineLevel::Dieu => "Điều",
             OutlineLevel::Khoan => "Khoản",
             OutlineLevel::Diem => "Điểm",
+            OutlineLevel::MoDau => "Mở đầu",
         }
     }
-    /// Thụt lề trong cây đề mục (theo cấp).
+    /// Thụt lề trong cây đề mục (theo cấp). Phần mở đầu không thụt (như Phần).
     pub fn indent(self) -> f32 {
-        (self as usize as f32) * 14.0
+        match self {
+            OutlineLevel::MoDau => 0.0,
+            _ => (self as usize as f32) * 14.0,
+        }
     }
 }
 
@@ -84,8 +92,12 @@ fn is_header_footer(line: &str) -> bool {
     if l.is_empty() {
         return true;
     }
-    // Số trang đứng một mình ("1", "12", "- 3 -").
-    if rx!(r"^-?\s*\d{1,4}\s*-?$").is_match(l) {
+    // Số trang đứng một mình ("1", "12", "- 3 -") và "Trang 2".
+    if is_page_number(l) {
+        return true;
+    }
+    // Chân trang Công báo, vd "CÔNG BÁO/SỐ 563/Ngày 26-10-2026 4".
+    if is_cong_bao(l) {
         return true;
     }
     let f = crate::model::fold_vi(l);
@@ -113,6 +125,32 @@ fn is_header_footer(line: &str) -> bool {
         return true;
     }
     false
+}
+
+/// Số trang đứng một mình: "1", "12", "- 3 -", "– 3 –", "Trang 2".
+fn is_page_number(line: &str) -> bool {
+    let l = line.trim();
+    if l.is_empty() {
+        return false;
+    }
+    if rx!(r"^[-–—]?\s*\d{1,4}\s*[-–—]?$").is_match(l) {
+        return true;
+    }
+    rx!(r"(?i)^trang\s+\d{1,4}$").is_match(l)
+}
+
+/// Chân trang Công báo, vd "CÔNG BÁO/SỐ 563/Ngày 26-10-2026 4".
+fn is_cong_bao(line: &str) -> bool {
+    let f = crate::model::fold_vi(line.trim());
+    f.starts_with("cong bao") && f.contains("ngay")
+}
+
+/// Dòng rác trong phần mở đầu: chỉ số trang và chân trang Công báo.
+/// Quốc hiệu, tiêu ngữ, số hiệu, ngày, tên văn bản KHÔNG phải rác — chúng
+/// là nội dung phần mở đầu và phải giữ lại để viewer hiển thị.
+fn is_preamble_junk(line: &str) -> bool {
+    let l = line.trim();
+    l.is_empty() || is_page_number(l) || is_cong_bao(l)
 }
 
 fn is_all_caps(line: &str) -> bool {
@@ -216,9 +254,112 @@ pub fn repair_dot_below(text: &str) -> String {
     out
 }
 
+/// Gộp âm tiết bị font tách ra: "v ề" → "về" (Nghị quyết 04/2025: "Điều 2. v ề
+/// các tình tiết..." — font tách "Về" thành "v" + "ề" kèm trắng giả).
+/// Chỉ gộp khi phụ âm đứng một mình (đầu dòng hoặc sau trắng) rồi tới nguyên âm
+/// có dấu — trong tiếng Việt chuẩn, phụ âm đơn không bao giờ đứng một mình
+/// thành từ nên không gộp nhầm từ thật. Giữ giống hệt bản Android
+/// (TextClean.kt). Rust `regex` không có lookbehind nên khớp cả trắng trước.
+pub fn repair_split_syllable(text: &str) -> String {
+    rx!(r"(^|\s)([bcdfghjklmnpqrstvwxzđBCDFGHJKLMNPQRSTVWXZĐ]) ([àáảãạăắằẳẵặâấầẩẫậèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ])")
+        .replace_all(text, "$1$2$3")
+        .into_owned()
+}
+
+/// Dọn text đã trích: sửa "•" + gộp âm tiết bị tách ("v ề" → "về").
+pub fn clean_text(text: &str) -> String {
+    repair_split_syllable(&repair_dot_below(text))
+}
+
+/// Viết hoa chữ cái đầu của tiêu đề ("về các tình tiết..." → "Về các tình tiết...").
+/// Font một số file PDF trích chữ "Về" thành "v ề" viết thường nên tiêu đề
+/// Điều hiện sai chính tả — app tự sửa lúc parse và lúc hiển thị.
+pub fn capitalize_title(title: &str) -> String {
+    let mut chars: Vec<char> = title.chars().collect();
+    if let Some(i) = chars.iter().position(|c| c.is_alphabetic()) {
+        if chars[i].is_lowercase() {
+            chars[i] = chars[i].to_uppercase().next().unwrap_or(chars[i]);
+        }
+    }
+    chars.into_iter().collect()
+}
+
+// ---------------------------------------------------------------------------
+// Kiểm tra chất lượng text layer — phát hiện file có lớp chữ nhưng là OCR rác
+// ---------------------------------------------------------------------------
+
+/// Ký tự lạ không có trong văn bản tiếng Việt bình thường.
+fn is_weird_char(c: char) -> bool {
+    "{}|€^<>\\~@$%#*_+=".contains(c)
+}
+
+/// true nếu từ chứa chữ kề số ("c6n", "t0") hoặc ký tự lạ ("{", "|", "€").
+fn is_suspicious_word(word: &str) -> bool {
+    let mut prev: Option<char> = None;
+    for c in word.chars() {
+        if is_weird_char(c) {
+            return true;
+        }
+        if let Some(p) = prev {
+            if (p.is_alphabetic() && c.is_numeric()) || (p.is_numeric() && c.is_alphabetic()) {
+                return true;
+            }
+        }
+        prev = Some(c);
+    }
+    false
+}
+
+/// true khi text layer có vẻ là OCR rác của máy scan (vd máy scan Canon tự
+/// nhận dạng sai rồi nhúng text sai vào PDF) — app KHÔNG được tin layer này
+/// mà phải OCR lại bằng Tesseract.
+///
+/// Đã đo trên file thật (02/12/2026): layer rác 4313/C09-P6: 28,0% từ nghi;
+/// layer sạch NQ 04/2025: 0,2%; Tesseract `vie`: 0,5%. Ngưỡng 10% (và ít
+/// nhất 50 từ) tách rõ 2 nhóm. Giữ giống hệt bản Android (TextClean.kt).
+pub fn is_garbage_text_layer(text: &str) -> bool {
+    let clean = clean_text(text);
+    let words: Vec<&str> = clean.split_whitespace().collect();
+    if words.len() < 50 {
+        return false;
+    }
+    let suspicious = words.iter().filter(|w| is_suspicious_word(w)).count();
+    suspicious as f64 / words.len() as f64 > 0.10
+}
+
+/// Hoàn thiện danh sách node sau khi parse: thêm nút phần mở đầu (nếu có
+/// nội dung thật trước nút đầu tiên) và viết hoa chữ cái đầu tiêu đề.
+/// Dùng chung cho cả 2 đường parse (regex trên text và heading DOCX).
+fn finalize_nodes(nodes: &mut Vec<LawNode>, lines: &[String]) {
+    // Phần mở đầu: text trước nút đầu tiên (quốc hiệu, tiêu ngữ, cơ quan,
+    // số hiệu, ngày, tên văn bản) — trước đây bị bỏ hẳn nên viewer mất quốc
+    // hiệu tiêu ngữ. Nó thành nút riêng để viewer hiển thị đầu tiên và user
+    // nhảy tới được như các Điều khác.
+    if let Some(first) = nodes.first() {
+        let first_line = first.line_no.min(lines.len());
+        let has_content = lines[..first_line].iter().any(|l| !is_preamble_junk(l));
+        if has_content {
+            nodes.insert(
+                0,
+                LawNode {
+                    level: OutlineLevel::MoDau,
+                    number: String::new(),
+                    title: "Lời mở đầu".to_string(),
+                    line_no: 0,
+                },
+            );
+        }
+    }
+    // Viết hoa chữ cái đầu tiêu đề ("về..." → "Về..."), giữ giống hệt bản
+    // Android — font một số file PDF trích chữ "Về" thành "v ề" viết thường.
+    for n in nodes.iter_mut() {
+        n.title = capitalize_title(&n.title);
+    }
+}
+
 pub fn parse_outline(text: &str) -> Vec<LawNode> {
-    // Sửa lỗi "•" trước khi tách dòng để cây đề mục cũng sạch.
-    let text = repair_dot_below(text);
+    // Sửa lỗi trích text trước khi tách dòng để cây đề mục cũng sạch.
+    let text = clean_text(text);
     // Chuẩn hóa dòng: gộp khoảng trắng, bỏ dòng trống (giữ line_no theo
     // dòng đã lọc — app cắt nội dung theo cùng danh sách dòng này).
     let lines: Vec<String> = text
@@ -226,7 +367,9 @@ pub fn parse_outline(text: &str) -> Vec<LawNode> {
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|l| !l.is_empty())
         .collect();
-    parse_outline_lines(&lines)
+    let mut nodes = parse_outline_lines(&lines);
+    finalize_nodes(&mut nodes, &lines);
+    nodes
 }
 
 /// Tiêu đề có thể tràn sang dòng sau trong PDF (vd Điều 2 của Nghị quyết
@@ -337,7 +480,11 @@ fn parse_outline_lines(lines: &[String]) -> Vec<LawNode> {
         // --- Điều: "Điều 1. ...", "ĐIỀU 1. ...", "Điều 1a. ..." ---
         // Lưu ý: "ĐIỀU KHOẢN CƠ BẢN" (tên Chương) không khớp vì sau "ĐIỀU"
         // không phải số — regex yêu cầu \d+ nên an toàn.
-        if let Some(c) = rx!(r"(?i)^Điều\s+(\d+[a-z]?)\.?\s+(.+)$").captures(line) {
+        // Dấu "." sau số là BẮT BUỘC (giống bản Android): dòng tham chiếu
+        // "Điều 51 của Bộ luật Hình sự" (không có ".") ở đầu dòng KHÔNG
+        // phải đề mục — nếu cho "." tùy chọn thì parser tạo nút "Điều 51"
+        // giả và cắt thân Điều sai (thấy ở Nghị quyết 04/2025).
+        if let Some(c) = rx!(r"(?i)^Điều\s+(\d+[a-z]?)\.\s+(.+)$").captures(line) {
             let start = i;
             let title = c[2].trim().to_string();
             // "Điều 1." đứng một mình (tên ở dòng sau) thì lấy dòng sau làm tên.
@@ -359,8 +506,8 @@ fn parse_outline_lines(lines: &[String]) -> Vec<LawNode> {
             continue;
         }
         // "Điều 1." đứng một mình, tên ở dòng sau.
-        if rx!(r"(?i)^Điều\s+(\d+[a-z]?)\.?\s*$").is_match(line) {
-            if let Some(c) = rx!(r"(?i)^Điều\s+(\d+[a-z]?)\.?\s*$").captures(line) {
+        if rx!(r"(?i)^Điều\s+(\d+[a-z]?)\.\s*$").is_match(line) {
+            if let Some(c) = rx!(r"(?i)^Điều\s+(\d+[a-z]?)\.\s*$").captures(line) {
                 let title = lines.get(i + 1).map(|n| n.trim().to_string()).unwrap_or_default();
                 nodes.push(LawNode {
                     level: OutlineLevel::Dieu,
@@ -473,6 +620,8 @@ pub fn outline_from_paragraphs(paras: &[Paragraph]) -> Vec<LawNode> {
             });
         }
     }
+    let lines: Vec<String> = paras.iter().map(|p| p.text.clone()).collect();
+    finalize_nodes(&mut nodes, &lines);
     nodes
 }
 
@@ -483,9 +632,15 @@ pub fn outline_from_paragraphs(paras: &[Paragraph]) -> Vec<LawNode> {
 /// đậm, giữ lại sẽ thành tiêu đề lặp 2 lần (xấu — thấy rõ ở Nghị quyết
 /// 04.2025: "Điều 1. Phạm vi điều chỉnh" hiện 2 lần liền). Tiêu đề có thể
 /// trải 2 dòng trong PDF nên bỏ dần chừng nào chúng còn là tiền tố của tiêu đề.
-pub fn section_lines<'a>(lines: &'a [String], nodes: &[LawNode], idx: usize) -> &'a [String] {
+///
+/// Đồng thời LỌC header/footer chạy trang khỏi thân từng Điều (số trang
+/// "2", "- 2 -", chân trang "CÔNG BÁO/SỐ 563/Ngày 26-10-2026 4"...) —
+/// trước đây không lọc gì nên chúng dính lung tung giữa nội dung. Phần mở
+/// đầu chỉ lọc số trang + Công báo (quốc hiệu, tiêu ngữ, số, ngày, tên văn
+/// bản phải giữ lại).
+pub fn section_lines(lines: &[String], nodes: &[LawNode], idx: usize) -> Vec<String> {
     if idx >= nodes.len() {
-        return &[];
+        return Vec::new();
     }
     let start = nodes[idx].line_no.min(lines.len());
     let end = nodes
@@ -493,11 +648,24 @@ pub fn section_lines<'a>(lines: &'a [String], nodes: &[LawNode], idx: usize) -> 
         .map(|n| n.line_no.min(lines.len()))
         .unwrap_or(lines.len());
     if end <= start {
-        return &[];
+        return Vec::new();
     }
     let section = &lines[start..end];
-    let drop = drop_heading_lines(section, &nodes[idx]);
-    &section[drop..]
+    let kept: Vec<String> = if nodes[idx].level == OutlineLevel::MoDau {
+        section
+            .iter()
+            .filter(|l| !is_preamble_junk(l))
+            .cloned()
+            .collect()
+    } else {
+        section
+            .iter()
+            .filter(|l| !is_header_footer(l))
+            .cloned()
+            .collect()
+    };
+    let drop = drop_heading_lines(&kept, &nodes[idx]);
+    kept[drop..].to_vec()
 }
 
 /// Đếm số dòng đầu section thuộc về tiêu đề (bỏ chúng, viewer đã hiển thị).
@@ -565,11 +733,11 @@ fn drop_heading_lines(section: &[String], node: &LawNode) -> usize {
 
 /// Chia toàn văn thành các dòng đã chuẩn hóa (gộp khoảng trắng, bỏ trống)
 /// — cùng cách `parse_outline` dùng để tính `line_no`, để app cắt nội
-/// dung theo node không bị lệch dòng. Sửa lỗi "•" (dấu chấm dưới bị trích
-/// rời) ngay ở đây để dòng hiển thị sạch.
+/// dung theo node không bị lệch dòng. Sửa lỗi trích text ngay ở đây để dòng
+/// hiển thị sạch ("•" → dấu chấm dưới, "v ề" → "về").
 pub fn clean_lines(text: &str) -> Vec<String> {
     text.lines()
-        .map(|l| repair_dot_below(l))
+        .map(|l| clean_text(l))
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|l| !l.is_empty())
         .collect()
@@ -587,6 +755,10 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
     #[test]
     fn blhs_sample_1_phan_1_chuong_3_dieu() {
         let nodes = parse_outline(BLHS_SAMPLE);
+        // Nút đầu là phần mở đầu (quốc hiệu, tiêu ngữ, số, ngày, tên văn bản).
+        assert_eq!(nodes.len(), 6, "nodes={nodes:?}");
+        assert_eq!(nodes[0].level, OutlineLevel::MoDau);
+        assert_eq!(nodes[0].title, "Lời mở đầu");
         let phan: Vec<_> = nodes.iter().filter(|n| n.level == OutlineLevel::Phan).collect();
         let chuong: Vec<_> = nodes.iter().filter(|n| n.level == OutlineLevel::Chuong).collect();
         let dieu: Vec<_> = nodes.iter().filter(|n| n.level == OutlineLevel::Dieu).collect();
@@ -604,6 +776,12 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
         assert_eq!(dieu[2].number, "3");
         assert_eq!(dieu[2].title, "Nguyên tắc xử lý");
         assert_eq!(dieu[0].display(), "Điều 1. Nhiệm vụ của Bộ luật Hình sự");
+        // Thân phần mở đầu GIỮ quốc hiệu, tiêu ngữ, số, ngày, tên văn bản.
+        let lines = clean_lines(BLHS_SAMPLE);
+        let s0 = section_lines(&lines, &nodes, 0);
+        assert!(s0.iter().any(|l| l.contains("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM")));
+        assert!(s0.iter().any(|l| l.contains("Độc lập - Tự do - Hạnh phúc")));
+        assert!(s0.iter().any(|l| l.contains("BỘ LUẬT HÌNH SỰ")));
     }
 
     #[test]
@@ -619,8 +797,10 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
     #[test]
     fn header_footer_khong_thanh_node() {
         let nodes = parse_outline("VĂN PHÒNG QUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc lập - Tự do - Hạnh phúc\n1\nĐiều 1. Nhiệm vụ\n");
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].level, OutlineLevel::Dieu);
+        // Đầu văn bản là phần mở đầu (level MoDau), không phải đề mục Phần/Chương.
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(nodes[0].level, OutlineLevel::MoDau);
+        assert_eq!(nodes[1].level, OutlineLevel::Dieu);
     }
 
     #[test]
@@ -659,9 +839,9 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
         // Thân Điều KHÔNG còn dòng tiêu đề: viewer đã hiển thị display()
         // làm tiêu đề in đậm, giữ lại sẽ lặp 2 lần (xấu, như NQ 04.2025).
         let s0 = section_lines(&lines, &nodes, 0);
-        assert_eq!(s0, &["Nội dung 1.".to_string()]);
+        assert_eq!(s0, vec!["Nội dung 1.".to_string()]);
         let s1 = section_lines(&lines, &nodes, 1);
-        assert_eq!(s1, &["Nội dung 2.".to_string()]);
+        assert_eq!(s1, vec!["Nội dung 2.".to_string()]);
     }
 
     #[test]
@@ -683,11 +863,69 @@ VĂN PHÒNG\nQUỐC HỘI\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc
         let s1 = section_lines(&lines, &nodes, 1);
         assert_eq!(
             s1,
-            &["quy định tại điểm a khoản 1 Điều 51 của Bộ luật Hình sự là thuộc một"
+            vec!["quy định tại điểm a khoản 1 Điều 51 của Bộ luật Hình sự là thuộc một"
                 .to_string()]
         );
         let s2 = section_lines(&lines, &nodes, 2);
-        assert_eq!(s2, &["Nội dung Điều 3.".to_string()]);
+        assert_eq!(s2, vec!["Nội dung Điều 3.".to_string()]);
+    }
+
+    #[test]
+    fn section_lines_loc_so_trang_va_cong_bao() {
+        // Thông tư 172.2026.TT-BCA: chân trang Công báo lọt giữa Điều 2–3,
+        // số trang đứng một mình — cả 2 phải biến khỏi thân Điều.
+        let text = "BỘ CÔNG AN\nCỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nĐộc lập - Tự do - Hạnh phúc\nSố: 172/2026/TT-BCA\nHà Nội, ngày 07 tháng 10 năm 2026\nTHÔNG TƯ\nChương I. QUY ĐỊNH CHUNG\nĐiều 1. Phạm vi điều chỉnh\nNội dung điều 1.\nĐiều 2. Đối tượng áp dụng\nNội dung điều 2.\nCÔNG BÁO/SỐ 563/Ngày 26-10-2026 4\n2\n- 3 -\nTrang 5\nNội dung tiếp theo của điều 2.\nĐiều 3. Giải thích từ ngữ\nNội dung điều 3.";
+        let lines = clean_lines(text);
+        let nodes = parse_outline(text);
+        assert_eq!(nodes.len(), 5);
+        assert_eq!(nodes[0].level, OutlineLevel::MoDau);
+        // Phần mở đầu giữ số hiệu + tên văn bản.
+        let s0 = section_lines(&lines, &nodes, 0);
+        assert!(s0.iter().any(|l| l.contains("Số: 172/2026/TT-BCA")));
+        assert!(s0.iter().any(|l| l.contains("THÔNG TƯ")));
+        // Thân Điều 2 giữ nội dung thật, bỏ hết số trang + chân Công báo.
+        let s3 = section_lines(&lines, &nodes, 3);
+        assert!(s3.iter().any(|l| l.contains("Nội dung điều 2.")));
+        assert!(s3.iter().any(|l| l.contains("Nội dung tiếp theo của điều 2.")));
+        assert!(!s3.iter().any(|l| l.contains("CÔNG BÁO")));
+        assert!(!s3.iter().any(|l| l.contains("- 3 -")));
+        assert!(!s3.iter().any(|l| l.contains("Trang 5")));
+    }
+
+    #[test]
+    fn tieu_de_viet_hoa_va_gop_am_tiet() {
+        // Nghị quyết 04/2025: font tách "Về" thành "v ề" viết thường.
+        assert_eq!(repair_split_syllable("v ề các tình tiết"), "về các tình tiết");
+        assert_eq!(capitalize_title("về các tình tiết"), "Về các tình tiết");
+        let nodes = parse_outline(
+            "Điều 2. v ề các tình tiết giảm nhẹ trách nhiệm hình sự quy định tại\nkhoản 1 Điều 51 của Bộ luật Hình sự\nĐiều 3. về tình tiết giảm nhẹ trách nhiệm hình sự quy định tại khoản 2\nĐiều 51 của Bộ luật Hình sự\n",
+        );
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(
+            nodes[0].title,
+            "Về các tình tiết giảm nhẹ trách nhiệm hình sự quy định tại khoản 1 Điều 51 của Bộ luật Hình sự"
+        );
+        // Dòng nối "Điều 51 của Bộ luật Hình sự" bắt đầu bằng chữ hoa nên
+        // KHÔNG gộp vào tiêu đề (quy tắc nối chỉ gộp dòng bắt đầu chữ thường,
+        // giữ giống hệt bản Android) — nó thành dòng đầu thân Điều 3.
+        assert_eq!(
+            nodes[1].title,
+            "Về tình tiết giảm nhẹ trách nhiệm hình sự quy định tại khoản 2"
+        );
+    }
+
+    #[test]
+    fn is_garbage_text_layer_phat_hien_layer_rac() {
+        // Văn bản 4313/C09-P6: layer do máy scan Canon OCR, toàn ký tự lạ.
+        let garbage_line = "BQ C0NG AN c0NG H0A xA HQr cHU NGHiA vrEr NAM j3.S0 B0 C09-P6 { | € 4O84";
+        let garbage = std::iter::repeat(garbage_line).take(10).collect::<Vec<_>>().join("\n");
+        assert!(is_garbage_text_layer(&garbage));
+        // Text sạch (NQ 04.2025) thì không bị nhận nhầm.
+        let clean_line = "Bộ luật Hình sự có nhiệm vụ bảo vệ chủ quyền quốc gia và trật tự an toàn xã hội.";
+        let clean = std::iter::repeat(clean_line).take(10).collect::<Vec<_>>().join("\n");
+        assert!(!is_garbage_text_layer(&clean));
+        // Text quá ngắn thì không kết luận (tránh nhận nhầm).
+        assert!(!is_garbage_text_layer(garbage_line));
     }
 
     #[test]

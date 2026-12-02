@@ -24,8 +24,12 @@ sealed class ImportResult {
      * App PHẢI báo rõ cho user "file scan, cần bật OCR" (xem OcrEngine.kt),
      * không được lặng lẽ lưu luật rỗng. User bật OCR xong thì gọi
      * [LawRepository.importScannedPdf] để OCR từng trang rồi parse lại.
+     *
+     * [badLayer] = true khi file CÓ text layer nhưng là OCR rác của máy scan
+     * (vd máy scan Canon tự nhận dạng sai, 28% từ nghi — xem TextClean.kt):
+     * app cũng hỏi OCR lại bằng Tesseract thay vì tin layer rác đó.
      */
-    data class ScanDetected(val doc: LawDoc, val pageCount: Int) : ImportResult()
+    data class ScanDetected(val doc: LawDoc, val pageCount: Int, val badLayer: Boolean = false) : ImportResult()
     data class Failed(val message: String) : ImportResult()
 }
 
@@ -76,10 +80,10 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
 
     fun readExtractedText(id: String): String {
         val f = extractedTextFile(id)
-        // Luật đã import trước bản sửa lỗi "•" (vd Nghị quyết 04.2025) vẫn còn
-        // text bẩn trong máy — sửa lúc đọc để hiển thị sạch mà không cần
-        // import lại file. Luật import mới đã sạch ngay lúc trích (PdfText.kt).
-        return if (f.exists()) repairDotBelow(f.readText()) else ""
+        // Luật đã import trước bản sửa lỗi trích text (vd Nghị quyết 04.2025)
+        // vẫn còn text bẩn trong máy — sửa lúc đọc để hiển thị sạch mà không
+        // cần import lại file. Luật import mới đã sạch ngay lúc trích (PdfText.kt).
+        return if (f.exists()) cleanExtractedText(f.readText()) else ""
     }
 
     private fun safe(s: String) = s.map { if (it.isLetterOrDigit() && it.code < 128 || it == '_' || it == '-') it else '_' }.joinToString("")
@@ -139,6 +143,13 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
                     val scanDoc = doc.copy(pageCount = res.pageCount, needsOcr = true)
                     dao.upsertLaw(scanDoc.toEntity())
                     ImportResult.ScanDetected(scanDoc, res.pageCount)
+                } else if (isGarbageTextLayer(res.fullText)) {
+                    // Text layer rác (máy scan tự OCR sai) — đủ chữ nhưng
+                    // toàn ký tự lạ, tin layer này thì đề mục + nội dung sai
+                    // hết. Hỏi user OCR lại bằng Tesseract thay vì lưu text rác.
+                    val scanDoc = doc.copy(pageCount = res.pageCount, needsOcr = true)
+                    dao.upsertLaw(scanDoc.toEntity())
+                    ImportResult.ScanDetected(scanDoc, res.pageCount, badLayer = true)
                 } else {
                     val fullText = res.fullText
                     extractedTextFile(doc.id).writeText(fullText)
@@ -148,7 +159,7 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
                     // vì lineNo = 0 của nó sẽ làm viewer cắt thân Điều sai.
                     val regexNodes = OutlineParser.parseOutline(fullText)
                     val bookmarked = pdfExtractor.bookmarkOutline(file)
-                    val nodes = if (bookmarked.isNotEmpty()) {
+                    var nodes = if (bookmarked.isNotEmpty()) {
                         bookmarked.mapNotNull { b ->
                             regexNodes.firstOrNull {
                                 it.level == b.level && it.number == b.number &&
@@ -157,6 +168,12 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
                         }.ifEmpty { regexNodes }
                     } else {
                         regexNodes
+                    }
+                    // Bookmark không có nút "Lời mở đầu" — giữ lại nút mở đầu
+                    // từ regex để viewer vẫn hiện quốc hiệu, tiêu ngữ.
+                    val preamble = regexNodes.firstOrNull { it.level == 0 }
+                    if (preamble != null && nodes.none { it.level == 0 }) {
+                        nodes = listOf(preamble) + nodes
                     }
                     val saved = doc.copy(pageCount = res.pageCount, needsOcr = false)
                     dao.upsertLaw(saved.toEntity())
@@ -242,6 +259,8 @@ class LawRepository(private val context: Context, private val db: LawDatabase) {
             val file = attachmentFileFor(doc) ?: return@withContext 0
             val nodes = dao.getNodes(doc.id).map { it.toNode() }
             val node = nodes.getOrNull(sectionIndex) ?: return@withContext 0
+            // Phần mở đầu nằm ở trang đầu tiên.
+            if (node.level == 0) return@withContext 0
             val needle = foldVi(node.displayTitle)
             if (needle.isEmpty()) return@withContext 0
             val res = pdfExtractor.extract(file)
